@@ -105,9 +105,16 @@ Limits
   still has the right bias, but its variance needs fourth moments: simulate it.
 * The parameter step is a linear propagation through a Gaussian bandpower
   likelihood. For a large shift, evaluate ``PICSLike`` instead.
-* For a cross-spectrum the bias follows the same way (``dK`` is the systematic's
-  cross-covariance between the two map sets, ``z`` uses each set's own
-  ``map_set``), but the covariance needs ``Cov(z₁, z₂)``, which is not exposed.
+* For a cross-spectrum the bias follows the same way, with ``t̃₁ᵀ E_b t̃₂`` for
+  patterns mapped with their own ``map_set`` and the mixed
+  ``dK₁₂ = Q₁ dC₁₂ Q₂ᵀ`` for the systematic's cross-covariance between the two
+  map sets. ``to_analysis_space`` does not build that mixed form: it applies one
+  map set on both sides. On the traditional cross path it is
+  ``K₁ @ dC₁₂ @ K₂`` with ``Kᵢ = get_model_covariance(MapSet.ONE / TWO)``. The
+  cross covariance also needs ``Cov(z₁, z₂)``, which is not exposed.
+* Harmonic m-block compression (``compress=True``) is refused by the
+  accessors: its ``K`` is an approximation that is not the covariance of the
+  weighted data on a masked sky.
 * An anisotropic operator on the signal enters only through ``dC = A S Aᵀ − S``
   here. Building it into the model is the deferred ``signal_operator`` of
   ADR-0022.

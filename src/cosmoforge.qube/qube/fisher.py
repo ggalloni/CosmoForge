@@ -1019,6 +1019,14 @@ class Fisher(Core, MPISharedMemoryMixin):
     def _require_run(self) -> None:
         if self.spectra_list is None:
             raise RuntimeError("Run the Fisher (run() or compute()) before this call.")
+        bm = getattr(self, "basis_manager", None)
+        if bm is not None and getattr(bm, "_compress", False):
+            # K is the m-block approximation there while the data weighting is
+            # exact, so K would not be Cov(z) on a coupled (masked) sky.
+            raise NotImplementedError(
+                "QML accessors are not available with harmonic m-block "
+                "compression (compress=True); use the uncompressed harmonic basis"
+            )
 
     def _spectrum_index(self, spectrum: str) -> int:
         slices = self.get_bandpower_slices()

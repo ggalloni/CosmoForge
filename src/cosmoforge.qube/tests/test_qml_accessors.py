@@ -119,6 +119,15 @@ def test_errors(config_resolver):
         fisher.to_analysis_space(np.zeros(3))
 
 
+def test_m_block_compression_is_refused(config_resolver):
+    config = config_resolver("tests/data/nside4/T/config.yaml")
+    fisher = Fisher(config, basis={"method": "harmonic", "compress": True})
+    fisher.run()
+    os.unlink(config)
+    with pytest.raises(NotImplementedError, match="m-block"):
+        fisher.get_model_covariance()
+
+
 def test_cross_map_sets_weight_with_their_own_covariance(config_resolver, tmp_path):
     import yaml
 
