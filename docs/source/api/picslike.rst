@@ -84,6 +84,7 @@ Core Analysis Classes
    :maxdepth: 2
 
    picslike/picslike
+   picslike/base
    picslike/parameter_grid
    picslike/likelihood_result
    picslike/cli

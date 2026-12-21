@@ -295,7 +295,7 @@ where:
 ### PICSLike Class
 
 ```python
-class PICSLike(Core):
+class PICSLike(BaseLikelihood):  # run, compute, getters, save_results live on the base
     """Pixel-based likelihood analysis implementation."""
 
     def run(self):
