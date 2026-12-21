@@ -49,6 +49,7 @@ from .in_out import (
 )
 from .settings import InputParams
 from .signal_kernels import compute_pointings, do_derivative_step, signal_matrix
+from .signal_operator import full_sky_collection, signal_map, source_nside
 
 
 def _build_fixed_spectra(
@@ -232,6 +233,7 @@ class Core(ABC):
         fiducial_cls: dict | np.ndarray | None = None,
         beam: np.ndarray | None = None,
         pixel_filter=None,
+        signal_operator: np.ndarray | None = None,
         maps_prefiltered: bool = False,
         noise_prefiltered: bool = False,
     ):
@@ -276,6 +278,17 @@ class Core(ABC):
             filtered data. Must have been built against this run's active-pixel
             ordering; the fingerprint is checked in
             :meth:`setup_covariance_matrices`.
+        signal_operator : numpy.ndarray, optional
+            Known linear operator ``A`` on the sky signal (ADR-0023): a gain, a
+            polarisation angle or a T→P leakage that varies over the sky, an
+            asymmetric beam. The covariance becomes ``A S Aᵀ + N`` and the
+            derivatives ``A P_b Aᵀ``; maps and noise are used as handed, so the
+            spectra stay those of the sky. ``A`` acts after ``beam`` and before
+            ``pixel_filter``. One row per active pixel, ordered as
+            ``noise_cov1``. The columns are either the same active pixels, or
+            the full-sky maps ``[T | Q | U]`` at any ``nside_src >= nside`` (in
+            ``params.ordering``), for operators that read outside the mask.
+            With ``do_cross`` the same ``A`` acts on both map sets.
         maps_prefiltered : bool
             Declare that the maps handed in already carry the filter, so it is
             not applied twice. They are restricted with ``Uᵀ`` instead of
@@ -303,6 +316,11 @@ class Core(ABC):
         self._injected_fiducial_cls = fiducial_cls
         self._injected_beam = beam
         self.pixel_filter = pixel_filter
+        self.signal_operator = (
+            None
+            if signal_operator is None
+            else np.asarray(signal_operator, dtype=np.float64)
+        )
         self.maps_prefiltered = bool(maps_prefiltered)
         self.noise_prefiltered = bool(noise_prefiltered)
 
@@ -621,6 +639,8 @@ class Core(ABC):
             )
             write_covmat_reduced(self.params.outnoisecovmat2, self.noise_cov2)
 
+        self._signal_source()  # fail on a bad signal_operator before any heavy work
+
         # Filter seam for N (ADR-0020). The reduced covariances written above
         # are unrestricted; everything downstream of here works in the filter's
         # range, and Fisher later rewrites outnoisecovmat1/2 restricted, which
@@ -888,9 +908,24 @@ class Core(ABC):
         if beam is not None and len(beam) > expected_beam_len:
             beam = beam[:expected_beam_len]
 
-        # Pass theta/phi as tuples (ComputationBasis handles normalization)
-        theta_arr = self.theta
-        phi_arr = self.phi
+        if self.signal_operator is not None:
+            if compress:
+                raise NotImplementedError(
+                    "m-block compression (compress=True) is not available with a "
+                    "signal_operator: it breaks the azimuthal symmetry the "
+                    "|m|-block approximation relies on"
+                )
+            if epsilon is not None or mode_fraction is not None:
+                raise NotImplementedError(
+                    "pixel compression (epsilon, mode_fraction) is not available "
+                    "with a signal_operator; use basis='harmonic', which is exact"
+                )
+
+        # Pass theta/phi as tuples (ComputationBasis handles normalization).
+        # They are the pixels the signal is evaluated on, which a wide
+        # signal_operator moves to the full sky.
+        source, theta_arr, phi_arr = self._signal_source()
+        signal_side = self._signal_side
 
         # Extract spin information from field collection
         spins = None
@@ -925,7 +960,7 @@ class Core(ABC):
         from .basis import _auto_pick_method, _problem_dimensions
 
         n_pix, n_modes = _problem_dimensions(
-            theta_arr, spins, basis_lmax, lmax_b, self.pixel_filter
+            theta_arr, spins, basis_lmax, lmax_b, signal_side
         )
         n_bins = (
             self.bins.nbins
@@ -1007,9 +1042,9 @@ class Core(ABC):
                     # the kernel fills (n, n) by field offsets and would write
                     # past the end of a truncated view.
                     S_fixed = signal_matrix(
-                        self.collection,
+                        source,
                         basis_lmax,
-                        pixel_filter=self.pixel_filter,
+                        pixel_filter=signal_side,
                     )
                 finally:
                     # Restore original (smoothed) spectra; do NOT re-apply
@@ -1042,9 +1077,9 @@ class Core(ABC):
             S_fixed=S_fixed,
             compress=compress,
             delta_m=delta_m,
-            fields=getattr(self, "collection", None),
+            fields=source,
             n_bins=n_bins,
-            pixel_filter=self.pixel_filter,
+            pixel_filter=signal_side,
         )
 
         # Build harmonic operator and precompute SMW components
@@ -1068,6 +1103,35 @@ class Core(ABC):
     # =========================================================================
     # Filter restriction (ADR-0020)
     # =========================================================================
+
+    @property
+    def _signal_side(self):
+        """What the signal goes through: filter, signal operator, or both.
+
+        The object every signal seam (``S``, ``V``, the binned derivative) takes
+        as ``pixel_filter``. Noise and data go through ``pixel_filter`` alone.
+        """
+        A, f = self.signal_operator, self.pixel_filter
+        if A is None:
+            return f
+        cache = getattr(self, "_signal_side_cache", None)
+        if cache is None or cache[0] is not A or cache[1] is not f:
+            cache = self._signal_side_cache = (A, f, signal_map(A, f))
+        return cache[2]
+
+    def _signal_source(self) -> tuple:
+        """``(collection, theta, phi)`` of the pixels the signal is evaluated on."""
+        collection = getattr(self, "collection", None)
+        if self.signal_operator is not None:
+            nside = source_nside(
+                self.signal_operator,
+                collection.total_active_pixels,
+                sum(field.n_components for field in collection.fields),
+                self.params.nside,
+            )
+            if nside is not None:
+                return full_sky_collection(collection, nside, self.params.ordering)
+        return collection, getattr(self, "theta", None), getattr(self, "phi", None)
 
     def _restrict_matrix(self, X, *, prefiltered: bool = False) -> np.ndarray:
         """Restrict a symmetric pixel-space matrix to the filter's range.
@@ -1449,9 +1513,10 @@ class Core(ABC):
         return of :meth:`get_binned_derivative_matrix`, so that the ``n² r``
         conjugation is paid once per bin rather than once per multipole.
         """
-        ntot = self.collection.total_active_pixels
+        source, _, _ = self._signal_source()
+        ntot = source.total_active_pixels
         dC = np.zeros((ntot, ntot), dtype=np.float64, order="F")
-        do_derivative_step(dC, spectrum_idx, current_ell=ell, fields=self.collection)
+        do_derivative_step(dC, spectrum_idx, current_ell=ell, fields=source)
         return dC
 
     def _restrict_binned_derivative(self, dC_b: np.ndarray) -> np.ndarray:
@@ -1461,12 +1526,13 @@ class Core(ABC):
         already been folded into ``V``), so only the traditional and
         pixel-direct paths pass through here.
         """
-        if self.pixel_filter is None:
+        side = self._signal_side
+        if side is None:
             return dC_b
         bm = getattr(self, "basis_manager", None)
         if bm is not None and getattr(bm, "_is_compressed", True):
             return dC_b
-        return self._restrict_matrix(dC_b)
+        return restrict(dC_b, side.W, side.scaling)
 
     def log(self, message: str, level: int = 1):
         """

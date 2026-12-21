@@ -218,8 +218,6 @@ mis-modelled noise enters as `ΔC = N_true − N`.
 
 ## Update (2026-12-21)
 
-[ADR-0023](0023-anisotropic-signal-operator.md) settles the deferred
-`signal_operator=A` of decision 4. An invertible anisotropic `A` needs no new
-input: it enters through `A⁻¹ d` and `A⁻¹ N A⁻ᵀ`, exactly, on every basis. The
-"no input yet" in the table of decision 1 and the "pixel basis first" of
-decision 4 are superseded by it.
+[ADR-0023](0023-signal-operator.md) builds the `signal_operator=A` deferred in
+decision 4, on every basis. The "no input yet" in the table of decision 1 and
+the "pixel basis first" of decision 4 are superseded by it.

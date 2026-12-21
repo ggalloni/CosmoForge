@@ -177,7 +177,7 @@ class PICSLike(BaseLikelihood):
         self._set_point_spectra(param_point)
 
         self.signal_matrix = signal_matrix(
-            self.collection, self.lmax_signal, pixel_filter=self.pixel_filter
+            self._signal_source()[0], self.lmax_signal, pixel_filter=self._signal_side
         )
 
         if self.rank == 0 and start_time is not None:

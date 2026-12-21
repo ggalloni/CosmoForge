@@ -40,6 +40,7 @@ Core Modules
    cosmocore/mpi_utils
    cosmocore/settings
    cosmocore/signal_kernels
+   cosmocore/signal_operator
    cosmocore/spectra_io
    cosmocore/map_set
    cosmocore/spectrum_key

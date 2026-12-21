@@ -300,7 +300,7 @@ class Fisher(Core, MPISharedMemoryMixin):
         start_time = time.time() if self.rank == 0 else None
 
         self.signal_matrix = signal_matrix(
-            self.collection, self.lmax_signal, pixel_filter=self.pixel_filter
+            self._signal_source()[0], self.lmax_signal, pixel_filter=self._signal_side
         )
 
         if self.rank == 0 and start_time is not None:
@@ -739,7 +739,7 @@ class Fisher(Core, MPISharedMemoryMixin):
                     self.basis_manager = self.comm.bcast(
                         self.basis_manager if self.rank == 0 else None, root=0
                     )
-                    self.basis_manager._pixel_filter = self.pixel_filter
+                    self.basis_manager._pixel_filter = self._signal_side
                 else:
                     # Traditional path needs pixel-space matrices
                     self.noise_cov1 = self._shared_array(

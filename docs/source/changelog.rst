@@ -42,6 +42,16 @@ Unreleased
 
 **Added:**
 
+* ``signal_operator=`` on ``Fisher``, ``Spectra``, ``PICSLike`` and
+  ``ALMSLike``: a known linear operator ``A`` on the sky signal, such as a gain,
+  polarisation angle or T→P leakage that varies over the sky, or an asymmetric
+  beam (ADR-0023). The covariance becomes ``A S Aᵀ + N`` and the derivatives
+  ``A P_b Aᵀ``; maps and noise are used as handed. ``A`` acts after the beam and
+  before ``pixel_filter``. It has one row per active pixel; its columns are the
+  active pixels, or full-sky maps at any ``nside_src >= nside`` for operators
+  that read outside the mask. Refused with ``compress=True``, ``epsilon`` and
+  ``mode_fraction``.
+
 * ``ALMSLike(target=..., condition_on=...)``: the conditional likelihood of
   the ``target`` modes given the observed ``condition_on`` modes, through the
   Schur complement (ADR-0021 update). Modes in neither set are integrated out,

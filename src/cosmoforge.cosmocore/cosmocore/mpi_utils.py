@@ -128,7 +128,7 @@ class MPISharedMemoryMixin:
     # ------------------------------------------------------------------
 
     def _broadcast_pixel_filter(self) -> None:
-        """Replace each rank's filter with one shared-memory copy per node.
+        """Replace each rank's filter and signal operator with node-shared copies.
 
         ``W`` never travels as a pickle: at production scale it is a few
         hundred MB per rank, and serialising it once per rank on a fat node
@@ -141,6 +141,8 @@ class MPISharedMemoryMixin:
         being built, long before any of this runs.
         """
         from .filters import Filter
+
+        self.signal_operator = self._shared_array(getattr(self, "signal_operator", None))
 
         on_root = self.rank == 0
         has_filter = self.comm.bcast(

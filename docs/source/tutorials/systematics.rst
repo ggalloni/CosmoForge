@@ -11,7 +11,7 @@ and every term of it maps onto an input you already have: the filter ``F`` is
 ``pixel_filter=``, a fixed pattern ``t`` with a flat prior on its amplitude is
 ``Filter.from_deprojection(T)``, a random additive systematic ``u`` goes into
 ``noise_cov``, an isotropic operator on the signal is a spectrum transform, an
-anisotropic one a change of inputs (below). The model, the conditions under which QML stays unbiased and optimal, and what lies
+anisotropic one is ``signal_operator=`` (below). The model, the conditions under which QML stays unbiased and optimal, and what lies
 outside it are recorded in ADR-0022 under ``docs/adr/``.
 
 What the library gives you instead of a bias tool is the estimator itself, so
@@ -97,51 +97,79 @@ code, binned like the bandpowers), the same Gaussian bandpower likelihood gives
    cov_theta_true = A @ cov_true @ A.T
    cov_theta_believed = np.linalg.inv(J.T @ F @ J)
 
-An anisotropic operator on the signal
--------------------------------------
+An operator on the signal
+-------------------------
 
 The recipe above measures what an ignored gain, polarisation angle or T→P
 leakage does to your bandpowers. To put a known one *into the model*, with a
-value per pixel, build it as a matrix ``A`` on the active pixels (same order as
-``noise_cov1``) and transform the inputs:
+value per pixel, pass it as a matrix ``A`` with one row per active pixel (same
+order as ``noise_cov1``):
 
 .. code-block:: python
 
-   Ainv = np.linalg.inv(A)
-   N_t = Ainv @ N @ Ainv.T
-   N_t = 0.5 * (N_t + N_t.T)
+   import numpy as np
 
-   fisher = Fisher("config.yaml", noise_cov1=N_t)
+   # Per-pixel gain g, angle psi (radians) and T→Q/U leakage on [T | Q | U],
+   # all on the same n active pixels.
+   c, s = np.diag(g * np.cos(2 * psi)), np.diag(g * np.sin(2 * psi))
+   zero = np.zeros((n, n))
+   A = np.block([
+       [np.diag(g),   zero, zero],
+       [np.diag(l_q), c,    s],
+       [np.diag(l_u), -s,   c],
+   ])
+
+   fisher = Fisher("config.yaml", basis="harmonic", signal_operator=A)
    fisher.run()
-   spectra = Spectra("config.yaml", fisher=fisher, maps1=Ainv @ d)
+   spectra = Spectra("config.yaml", fisher=fisher)
    spectra.run()
 
-This is exactly the QML with ``A S Aᵀ`` in the covariance and ``A P_b Aᵀ`` as
-derivatives, on every basis. ``N`` is the full noise covariance, random
-systematics included. Always transform the maps **and** the noise: the library
-cannot tell if you forgot one. Patterns become ``A⁻¹ t``, deprojected templates
-``Filter.from_deprojection(Ainv @ T)``, and in a cross-spectrum each map set
-takes its own ``A``.
+The covariance becomes ``A S Aᵀ + N`` and the derivatives ``A P_b Aᵀ``. Maps and
+noise stay as they are; do not correct them. The sign of ``s`` follows your
+angle convention.
 
-If ``A`` depends on an unknown parameter β, run ``PICSLike`` once per value
-and subtract the Jacobian, which is what makes different β comparable:
+**Order.** The signal in the data is ``F A (beam · s)``: the circular beam and
+pixel window stay in the spectra, ``A`` acts on the smoothed sky, and
+``pixel_filter`` acts last. To put the whole beam into ``A``, configure a unit
+beam, or it is applied twice.
+
+**Reading outside the mask.** ``A`` can also have the full sky as columns:
+``[T | Q | U]`` maps at any ``nside_src >= nside``, in the ``ordering`` of the
+config. An asymmetric beam then sees the sky beyond the mask edge. Use
+``basis="harmonic"``: the other paths build the signal covariance on every
+source pixel.
+
+**Unknown parameters.** If ``A`` depends on a parameter β, run ``PICSLike`` once
+per value. The results are directly comparable:
 
 .. code-block:: python
 
    lnL = []
    for beta in betas:
-       A = build_operator(beta)          # yours
-       Ainv = np.linalg.inv(A)
-       N_t = Ainv @ N @ Ainv.T
-       like = PICSLike("config.yaml", noise_cov1=0.5 * (N_t + N_t.T), maps1=Ainv @ d)
+       like = PICSLike("config.yaml", signal_operator=build_operator(beta))
        like.run()
-       lnL.append(like.get_log_likelihood() - np.linalg.slogdet(A)[1])
+       lnL.append(like.get_log_likelihood())
 
-Add the log-prior on β, then marginalise over it. ``A`` must be invertible (no
-zero gain) and must not read pixels outside the mask, which rules out beam
-asymmetries near the edge. T→P leakage needs T among the fields. Do not combine
-an anisotropic ``A`` with ``compress=True``, nor scan β with
-``ALMSLike(target=...)``. The reasons are in ADR-0023.
+Add the log-prior on β, then marginalise over it. Do not scan β with
+``ALMSLike(target=...)``, whose compressed data depend on ``A``.
+
+**The inverse recipe.** With ``do_cross``, one ``A`` acts on both map sets. If
+they have different, invertible ones, drop the kwarg and transform the inputs of
+each set instead, which is exactly equivalent:
+
+.. code-block:: python
+
+   A1inv = np.linalg.inv(A1)
+   N1 = A1inv @ noise_cov1 @ A1inv.T
+   N1 = 0.5 * (N1 + N1.T)
+   d1 = A1inv @ maps1                    # and the same for set 2
+
+Always transform the maps **and** the noise. In a likelihood scan over β this
+form also needs ``- np.linalg.slogdet(A)[1]``; the kwarg does not.
+
+``compress=True`` and pixel compression (``epsilon``, ``mode_fraction``) are
+refused with ``signal_operator``. T→P leakage needs T among the fields. The
+reasons are in ADR-0023.
 
 Limits
 ------
@@ -164,5 +192,5 @@ Limits
 
 The test ``src/cosmoforge.qube/tests/test_qml_accessors.py`` checks this recipe
 against 20000 simulations with an injected pattern and random systematic. The
-``test_signal_operator_recipe.py`` files of ``qube`` and ``picslike`` check the
-operator recipe against dense algebra.
+``test_signal_operator.py`` files of ``qube`` and ``picslike`` check the
+operator against dense algebra.
