@@ -19,6 +19,9 @@ agent-facing convention that governs when an ADR should be written.
 - [ADR-0020 — Filters are restriction to the operator's range, unified with compression](0020-filters-as-restriction-to-range.md). A pixel-space filter is a subspace: the analysis runs inside `range(F)`, recorded as the operator's thin SVD, with the ridge kept only as a test oracle. One seam per object, always the end object (`V` once, `S` once, the binned `E_b` once per bin). Field-block structure is off wholesale under a filter, and the basis layer's `n_components` is documented as a *field* count.
 - [ADR-0018 — Auto basis is the true default; `compression=` → `basis=`](0018-auto-basis-default-and-kwarg-rename.md). Realises ADR-0003's auto default at the orchestration layer; renames the constructor kwarg; establishes the post-1.0 deprecation-shim policy (retires ADR-0002/0013 no-shim precedent).
 
+### Systematics and foregrounds
+- [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` deferred.
+
 ### Numerical stability and linear algebra
 - [ADR-0001 — Stable SMW form](0001-stable-smw-form.md). `M (I + ΛM)⁻¹` replaces the unstable subtractive form `M − M K⁻¹ M` for the projected inverse at high SNR.
 - [ADR-0008 — Linalg single source of truth](0008-linalg-single-source-of-truth.md). All dense linear algebra routes through `cosmocore/basics/linalg.py` wrappers (`cholesky_factor`, `cholesky_solve`, `matrix_inverse_symm`, etc.).
@@ -51,7 +54,7 @@ agent-facing convention that governs when an ADR should be written.
 
 | Status | ADRs |
 |---|---|
-| Accepted | 0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0020 |
+| Accepted | 0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0020, 0022 |
 | Proposed / deferred | 0010, 0019 |
 | Superseded | — |
 

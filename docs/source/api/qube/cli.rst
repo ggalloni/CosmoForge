@@ -47,7 +47,7 @@ pipeline in one step. ``qube-fisher-run`` exists for the cases where you want
 * the two-job cluster workflow, where one job computes the Fisher matrix and a
   later job reuses it through the ``out*`` files (see :doc:`../../adr` on the
   Fisher → Spectra handoff);
-* reusing a single Fisher across many map sets, since **F** does not depend on
+* reusing a single Fisher across many simulations, since **F** does not depend on
   the data.
 
 Persistence is opt-in
