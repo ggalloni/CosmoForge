@@ -1,0 +1,116 @@
+Systematics and Foregrounds
+===========================
+
+CosmoForge has no function per systematic. It has one data model,
+
+.. code-block:: text
+
+   d = F [ A(β) (s + f) + B(β) n + t(β) ] + u,      u ~ N(0, Σ)
+
+and every term of it maps onto an input you already have: the filter ``F`` is
+``pixel_filter=``, a fixed pattern ``t`` with a flat prior on its amplitude is
+``Filter.from_deprojection(T)``, a random additive systematic ``u`` goes into
+``noise_cov``, an isotropic operator on the signal is a spectrum transform. The
+model, the conditions under which QML stays unbiased and optimal, and what lies
+outside it are recorded in ADR-0022 under ``docs/adr/``.
+
+What the library gives you instead of a bias tool is the estimator itself, so
+that the impact of *your* systematic is a few lines of numpy. This page shows
+those lines.
+
+Analysis coordinates
+--------------------
+
+Every QML path weights the data before forming the quadratic estimator:
+``z = Q d``, with ``Q = C⁻¹`` (traditional), ``C_c⁻¹ Uᵀ`` (pixel basis) or
+``V C⁻¹`` (harmonic basis). In those coordinates the raw bandpower is
+``y_b = z₁ᵀ E_b z₂`` and the data have covariance ``K`` under the fiducial
+model. A ``Fisher`` that has run gives you all of it:
+
+* :meth:`~qube.fisher.Fisher.to_analysis_space` maps a pixel-space map ``x`` to
+  ``Q x`` and a pixel-space covariance ``X`` to ``Q X Qᵀ``, applying the filter
+  and basis exactly as for the data. Inputs are reduced to the active pixels,
+  like ``maps1`` and ``noise_cov1``;
+* :meth:`~qube.fisher.Fisher.get_qml_kernel` gives ``E_b`` for a spectrum label
+  and a bin;
+* :meth:`~qube.fisher.Fisher.get_model_covariance` gives ``K``;
+* :meth:`~qube.fisher.Fisher.get_derivative` gives ``P_b = 2 E_b``.
+
+They carry the Fisher normalisation (beam, bandpower shape weight), so
+``2 tr(E_b K E_b' K)`` is exactly ``get_fisher_matrix()``, and anything built
+from them is in the units of the deconvolved bandpowers of ``Spectra``. They
+compute on every MPI rank and return on rank 0 only.
+
+The recipe
+----------
+
+Take a fixed pattern ``t`` (a sidelobe pickup, a mean foreground residual) and a
+random systematic with covariance ``dC`` (a random pickup, ``A S Aᵀ − S`` for an
+operator on the signal with the fiducial ``S``, ``N_true − N`` for a
+mis-modelled noise). Either can be zero.
+
+.. code-block:: python
+
+   import numpy as np
+   from qube import Fisher
+
+   fisher = Fisher("config.yaml")
+   fisher.run()
+
+   F = fisher.get_fisher_matrix()
+   Finv = np.linalg.inv(F)
+   K = fisher.get_model_covariance()
+   E = [
+       fisher.get_qml_kernel(label, b)
+       for label in fisher.get_bandpower_slices()
+       for b in range(fisher.bins.nbins)
+   ]
+
+   t_z = fisher.to_analysis_space(t)    # Q t
+   dK = fisher.to_analysis_space(dC)    # Q dC Qᵀ
+   Kv = K + dK
+
+   # Bias of the deconvolved bandpowers: exact, Gaussian or not.
+   bias = Finv @ np.array([t_z @ Eb @ t_z + np.sum(Eb * dK) for Eb in E])
+
+   # Their true covariance (sandwich): exact for Gaussian systematics.
+   EKv = [Eb @ Kv for Eb in E]
+   Et = [Eb @ t_z for Eb in E]
+   G = np.array([
+       [2 * np.sum(a * b.T) + 4 * Et[i] @ Kv @ Et[j] for j, b in enumerate(EKv)]
+       for i, a in enumerate(EKv)
+   ])
+   cov_true = Finv @ G @ Finv     # what the bandpowers actually scatter by
+   cov_believed = Finv            # what the analysis reports
+
+Compare ``bias`` with ``np.sqrt(np.diag(cov_believed))`` to decide whether the
+systematic needs marginalising, and ``cov_true`` with ``cov_believed`` to see how
+much the analysis under-reports its own error bars.
+
+For parameters, with the bandpower Jacobian ``J = ∂C_b/∂θ`` (from your Boltzmann
+code, binned like the bandpowers), the same Gaussian bandpower likelihood gives
+
+.. code-block:: python
+
+   A = np.linalg.solve(J.T @ F @ J, J.T @ F)
+   dtheta = A @ bias
+   cov_theta_true = A @ cov_true @ A.T
+   cov_theta_believed = np.linalg.inv(J.T @ F @ J)
+
+Limits
+------
+
+* The covariance assumes Gaussian or deterministic systematics. A systematic
+  drawn at random per detector or scan, or an uncertain foreground residual,
+  still has the right bias, but its variance needs fourth moments: simulate it.
+* The parameter step is a linear propagation through a Gaussian bandpower
+  likelihood. For a large shift, evaluate ``PICSLike`` instead.
+* For a cross-spectrum the bias follows the same way (``dK`` is the systematic's
+  cross-covariance between the two map sets, ``z`` uses each set's own
+  ``map_set``), but the covariance needs ``Cov(z₁, z₂)``, which is not exposed.
+* An anisotropic operator on the signal enters only through ``dC = A S Aᵀ − S``
+  here. Building it into the model is the deferred ``signal_operator`` of
+  ADR-0022.
+
+The test ``src/cosmoforge.qube/tests/test_qml_accessors.py`` checks this recipe
+against 20000 simulations with an injected pattern and random systematic.

@@ -68,6 +68,21 @@ Results Retrieval
 .. automethod:: Fisher.get_window_matrix
    :no-index:
 
+QML Accessors (ADR-0022)
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ingredients of the quadratic estimator, in analysis coordinates, for
+computing the impact of a systematic yourself (see :doc:`../../tutorials/systematics`).
+
+.. automethod:: Fisher.to_analysis_space
+   :no-index:
+.. automethod:: Fisher.get_qml_kernel
+   :no-index:
+.. automethod:: Fisher.get_derivative
+   :no-index:
+.. automethod:: Fisher.get_model_covariance
+   :no-index:
+
 Usage Examples
 --------------
 

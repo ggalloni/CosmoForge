@@ -40,6 +40,7 @@ from cosmocore import (
     Bins,
     Core,
     InputParams,
+    MapSet,
     MPISharedMemoryMixin,
     SpectrumKind,
     SymmetryMode,
@@ -1006,6 +1007,160 @@ class Fisher(Core, MPISharedMemoryMixin):
                     f"Legal labels: {list(slices.keys())}"
                 )
         return F[slices[label_i], slices[label_j]]
+
+    # --- QML accessors (ADR-0022) -------------------------------------------
+    #
+    # Analysis coordinates are the data as the estimator weights them,
+    # z = Q d, with Q = C⁻¹ (traditional), C_c⁻¹ Uᵀ (pixel basis) or V C⁻¹
+    # (harmonic basis). In them y_b = z₁ᵀ E_b z₂ with E_b = ½ P_b, and
+    # Cov(z) = K is the projected inverse. All four compute on every rank (the
+    # basis layer may communicate) and return on rank 0 only.
+
+    def _require_run(self) -> None:
+        if self.spectra_list is None:
+            raise RuntimeError("Run the Fisher (run() or compute()) before this call.")
+
+    def _spectrum_index(self, spectrum: str) -> int:
+        slices = self.get_bandpower_slices()
+        if spectrum not in slices:
+            raise KeyError(
+                f"Unknown spectrum label {spectrum!r}. Legal labels: {list(slices)}"
+            )
+        return slices[spectrum].start // self.bins.nbins
+
+    def _basis_cls(self):
+        """The C_ℓ argument Spectra weights the data with on a basis path."""
+        C_ell_dict, _ = self._build_multi_spectrum_inputs()
+        has_spin2 = any(f.spin == 2 for f in self.collection.fields)
+        if self.basis_manager.n_components > 1 or has_spin2:
+            return C_ell_dict
+        return self.collection.spectra_manager.get_cls(0, 0, 0)
+
+    def _model_covariance(self, map_set: MapSet) -> np.ndarray:
+        bm = getattr(self, "basis_manager", None)
+        if bm is None:
+            # prepare_covariance_matrices() left C⁻¹ in noise_cov1/2.
+            if map_set is MapSet.TWO and self.params.do_cross:
+                return self.noise_cov2
+            return self.noise_cov1
+        C_ell_dict, _ = self._build_multi_spectrum_inputs()
+        if bm.method == "harmonic":
+            return bm.get_projected_inverse(
+                C_ell_dict, field_groups=bm._detect_field_blocks(C_ell_dict)
+            )
+        return bm.get_projected_inverse(C_ell_dict)
+
+    def _weight(self, x: np.ndarray, map_set: MapSet) -> np.ndarray:
+        """Apply Q to the columns of an already-restricted pixel-space array."""
+        bm = getattr(self, "basis_manager", None)
+        if bm is None:
+            return matrix_mult(self._model_covariance(map_set), x)
+        if bm.method == "harmonic":
+            C_arg = self._basis_cls()
+            return bm.get_weighted_data(
+                x, C_arg, stable_inner_inv=bm.prepare_stable_inner_inv(C_arg)
+            )
+        return self._model_covariance(map_set) @ bm.to_basis(x)
+
+    def to_analysis_space(
+        self, x: np.ndarray, map_set: MapSet = MapSet.ONE
+    ) -> np.ndarray | None:
+        """Map a pixel-space vector or matrix into analysis coordinates.
+
+        Analysis coordinates are the data as the estimator sees them,
+        ``z = Q d``: restricted by ``pixel_filter``, projected onto the basis
+        and weighted by the inverse covariance (ADR-0022). A vector maps to
+        ``Q x``, a matrix to ``Q X Qᵀ``. Use it to bring a systematic's
+        pattern ``t`` or covariance ``ΔC`` to where :meth:`get_qml_kernel`
+        and :meth:`get_model_covariance` live.
+
+        Parameters
+        ----------
+        x : numpy.ndarray
+            Shape ``(n,)`` (a map) or ``(n, n)`` (a covariance), reduced to the
+            active pixels like ``maps1`` and ``noise_cov1``, and raw (not
+            pre-filtered). Pass several maps one at a time.
+        map_set : MapSet
+            Which weighting to apply. Differs only on the traditional cross
+            path, where map set ``TWO`` is weighted by ``C₂⁻¹``.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Shape ``(dim,)`` or ``(dim, dim)``. ``None`` on worker ranks.
+        """
+        self._require_run()
+        x = np.asarray(x, dtype=np.float64)
+        n = self.collection.total_active_pixels
+        is_matrix = x.ndim == 2
+        if x.shape != ((n, n) if is_matrix else (n,)):
+            raise ValueError(
+                f"expected shape ({n},) or ({n}, {n}) over the active pixels, "
+                f"got {x.shape}"
+            )
+        if self.pixel_filter is not None:
+            x = self._restrict_matrix(x) if is_matrix else self._restrict_data(x)
+        z = self._weight(x, map_set)
+        if is_matrix:
+            # Q (Q X)ᵀ = (Q X Qᵀ)ᵀ
+            z = self._weight(np.ascontiguousarray(z.T), map_set).T
+        return z if self.rank == 0 else None
+
+    def get_model_covariance(self, map_set: MapSet = MapSet.ONE) -> np.ndarray | None:
+        """Covariance ``K = Cov(z)`` of the analysis-space data under the model.
+
+        ``C⁻¹`` on the traditional path, ``C_c⁻¹`` on the pixel basis and
+        ``V C⁻¹ Vᵀ`` on the harmonic basis, with ``2 tr(E_b K E_b' K) = F_bb'``.
+        Add ``to_analysis_space(ΔC)`` to get the covariance under a
+        systematic (ADR-0022). ``None`` on worker ranks.
+        """
+        self._require_run()
+        K = np.array(self._model_covariance(map_set))
+        return K if self.rank == 0 else None
+
+    def get_derivative(self, spectrum: str, b: int) -> np.ndarray | None:
+        """Binned derivative ``P_b = ∂C/∂C_b`` in analysis coordinates.
+
+        Carries the beam factor ``b²_ℓ`` and bandpower shape weight ``w_ℓ``
+        exactly as the Fisher matrix does (ADR-0019, ADR-0022). Built on
+        demand, dense, one bin at a time.
+
+        Parameters
+        ----------
+        spectrum : str
+            Physical label, as in :meth:`get_bandpower_slices` (``"TT"``, ...).
+        b : int
+            Bin index.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Shape ``(dim, dim)``. ``None`` on worker ranks.
+        """
+        self._require_run()
+        spec_idx = self._spectrum_index(spectrum)
+        if not 0 <= b < self.bins.nbins:
+            raise IndexError(f"bin {b} out of range [0, {self.bins.nbins})")
+        beam = self.beam_smoothing[spec_idx * self.n_ell : (spec_idx + 1) * self.n_ell]
+        P_b = self.get_binned_derivative_matrix(
+            b,
+            self.spectra_list[spec_idx],
+            beam_smoothing=beam,
+            symmetry_mode=self.symmetry_mode,
+        )
+        return P_b if self.rank == 0 else None
+
+    def get_qml_kernel(self, spectrum: str, b: int) -> np.ndarray | None:
+        """QML kernel ``E_b = ½ P_b`` in analysis coordinates.
+
+        The raw bandpower is ``y_b = z₁ᵀ E_b z₂`` with ``z = Q d``
+        (:meth:`to_analysis_space`), so for a systematic with pattern ``t``
+        and covariance ``ΔC`` the bandpower bias is
+        ``F⁻¹ [t̃ᵀ E_b t̃ + tr(E_b ΔK)]`` with ``t̃ = Q t``, ``ΔK = Q ΔC Qᵀ``
+        (ADR-0022). ``None`` on worker ranks.
+        """
+        P_b = self.get_derivative(spectrum, b)
+        return None if P_b is None else 0.5 * P_b
 
     def get_window_matrix(self) -> np.ndarray | None:
         """
