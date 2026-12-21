@@ -105,37 +105,56 @@ of a systematic is a short computation once the QML ingredients are reachable,
 and the user knows the systematic better than the library does. What is
 missing today is reachability: `C⁻¹` and the binned derivatives `P_b` live
 inside `Fisher.compute()`, and nothing public maps a user's pixel-space
-pattern or covariance into the coordinates they live in (filter plus basis).
+pattern or covariance into the coordinates they live in (filter, basis and weighting).
+
+**Analysis coordinates are the data as the estimator sees them.** Every
+path weights the data before the quadratic form: `z = Q d` with `Q = C⁻¹`
+(traditional), `C_c⁻¹ Uᵀ` (pixel basis) or `V C⁻¹` (harmonic basis, through
+SMW), and then `y_b = ½ z₁ᵀ P_b z₂`. The plain projection (`Uᵀ`, `V`) is not
+enough: in the harmonic basis a pixel-space `ΔC` reaches the estimator as
+`V C⁻¹ ΔC C⁻¹ Vᵀ`, not `V ΔC Vᵀ`, so an API built on "C⁻¹ plus a
+projection" would give wrong answers there without raising.
 
 `Fisher` gains four public accessors:
 
-- `get_qml_kernel(spectrum, b)` → `E_b = ½ C₁⁻¹ P_b C₂⁻¹` (auto: `C₁ = C₂`);
+- `to_analysis_space(x, map_set=MapSet.ONE)` → `Q x` for a pixel-space vector
+  or map stack, `Q X Qᵀ` for a pixel-space matrix. Inputs are reduced to the
+  active pixels, like `maps1` and `noise_cov1`, and are restricted by the
+  filter exactly as the data are;
+- `get_qml_kernel(spectrum, b)` → `E_b` with `y_b = z₁ᵀ E_b z₂`, i.e. `½ P_b`;
 - `get_derivative(spectrum, b)` → `P_b`;
-- `get_inverse_covariance(map_set)` → `C₁⁻¹` or `C₂⁻¹`, selected by a new
-  `MapSet` enum (`ONE = 1`, `TWO = 2`, named after the `maps1/maps2`,
-  `noise_cov1/noise_cov2` kwargs);
-- `to_analysis_space(x)` → a pixel-space vector or matrix restricted by the
-  filter and projected onto the basis, exactly as the data are.
+- `get_model_covariance(map_set=MapSet.ONE)` → `K = Cov(z)` under the
+  fiducial model: `C⁻¹`, `C_c⁻¹` or `V C⁻¹ Vᵀ`.
 
-They return **dense** arrays in analysis coordinates on every path, built on
-demand one bin at a time, on rank 0 only (`None` elsewhere, like the other
-`get_*`). `P_b` carries the same beam factor `b²_ℓ` and bandpower shape
-weight `w_ℓ` (ADR-0019) as Fisher's own derivative, and `E_b` carries the ½,
-so that `tr(E_b P_b') = F_bb'` with `F = get_fisher_matrix()`. That identity
+`map_set` takes a new `MapSet` enum (`ONE = 1`, `TWO = 2`, named after the
+`maps1/maps2`, `noise_cov1/noise_cov2` kwargs). It matters only where the two
+map sets are weighted differently, the traditional cross path. `spectrum` is a
+physical label as in `get_bandpower_slices()`.
+
+They return **dense** arrays on every path, built on demand one bin at a
+time, and on rank 0 only (`None` elsewhere, like the other `get_*`). `P_b`
+carries the same beam factor `b²_ℓ` and bandpower shape weight `w_ℓ`
+(ADR-0019) as Fisher's own derivative, and `E_b` carries the ½, so that
+`2 tr(E_b K E_b' K) = F_bb'` with `F = get_fisher_matrix()`. That identity
 makes everything computed with them land in the units and convention of
 `Spectra`'s deconvolved bandpowers. The hot loop of `compute()` keeps its
 sparse COO derivatives (ADR-0004) and its MPI split; accessors and loop share
-the builders underneath (`Core.get_binned_derivative_matrix`), not the
-representation.
+the builders underneath (`Core.get_binned_derivative_matrix`, the basis's
+projected inverse and weighting), not the representation.
 
-With them, the documentation carries one recipe. For a fixed pattern `t` and
-a random systematic with covariance `ΔC`, both in analysis coordinates:
+With them, the documentation carries one recipe for an auto-spectrum. For a
+fixed pattern `t` and a random systematic with pixel covariance `ΔC`, mapped
+as `t̃ = Q t`, `ΔK = Q ΔC Qᵀ`:
 
 ```
-bias          ΔĈ_b = Σ_b' (F⁻¹)_bb' [ tᵀ E_b' t + tr(E_b' ΔC) ]
+bias          ΔĈ_b = Σ_b' (F⁻¹)_bb' [ t̃ᵀ E_b' t̃ + tr(E_b' ΔK) ]
 covariance    Cov(Ĉ) = F⁻¹ G F⁻¹,
-              G_bb' = 2 tr(E_b C_v E_b' C_v) + 4 tᵀ E_b C_v E_b' t,  C_v = C + ΔC
+              G_bb' = 2 tr(E_b K_v E_b' K_v) + 4 t̃ᵀ E_b K_v E_b' t̃,  K_v = K + ΔK
 ```
+
+A cross-spectrum's bias follows the same way, with `ΔK` the cross-covariance
+of the systematic between the two map sets; its covariance also needs
+`Cov(z₁, z₂)`, which is not exposed.
 
 The bias is exact for any `ΔC`, Gaussian or not. The covariance is exact for
 Gaussian and deterministic systematics, and reduces to `F⁻¹` when there is no
@@ -169,7 +188,9 @@ mis-modelled noise enters as `ΔC = N_true − N`.
 - **Accessors in each path's native representation** (sparse COO in harmonic
   basis). Rejected: three cases for every user recipe. Dense on demand costs
   `r²` per bin, the same as Fisher's dense paths.
-- **`which=1|2` or `CrossLeg.FIRST/SECOND`** as the covariance selector.
+- **`get_inverse_covariance` plus a plain projection**, the first draft of
+  this decision. Rejected for the harmonic-basis reason above.
+- **`which=1|2` or `CrossLeg.FIRST/SECOND`** as the map-set selector.
   Rejected as opaque; `MapSet` reuses the vocabulary the user already types.
 
 ## Consequences

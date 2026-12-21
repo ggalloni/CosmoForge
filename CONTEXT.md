@@ -65,8 +65,9 @@ in issue titles, plans, hypotheses, and test names. Do not paraphrase.
 - **Random additive systematic** `u` — A zero-mean additive term with known covariance `Σ`; it enters as `noise_cov + Σ`.
 - **Systematic parameter** β — What the systematic depends on. Either a fixed unknown constant (a nuisance parameter) or drawn per detector or scan (hierarchical, making the data a mixture). _Avoid_: nuisance (as a synonym; a nuisance parameter is one kind of β).
 - **Map set** — One of the two inputs of a cross-spectrum, `maps1`/`noise_cov1` or `maps2`/`noise_cov2`, selected by `MapSet.ONE` / `MapSet.TWO`. Not a set of simulations. _Avoid_: leg, split.
-- **QML kernel** `E_b` — `½ C₁⁻¹ P_b C₂⁻¹`, the matrix whose quadratic form in the data is the raw bandpower; `tr(E_b P_b') = F_bb'`.
-- **Analysis coordinates** — The coordinates the estimator works in: the active pixels, restricted to the filter's range and projected onto the basis. User-supplied patterns and covariances must be brought there before they meet `E_b`.
+- **QML kernel** `E_b` — The matrix whose quadratic form in the analysis-space data is the raw bandpower, `y_b = z₁ᵀ E_b z₂`; it is `½ P_b` there, and `2 tr(E_b K E_b' K) = F_bb'`.
+- **Analysis coordinates** — The data as the estimator sees them, `z = Q d`: active pixels, restricted to the filter's range, then **weighted** by the inverse covariance (`C⁻¹ d`, `C_c⁻¹ Uᵀ d` or `V C⁻¹ d`). Not the plain basis projection. User-supplied patterns and covariances must be brought there before they meet `E_b`.
+- **Model covariance** `K` — The covariance of the analysis-space data under the fiducial model: `C⁻¹`, `C_c⁻¹` or `V C⁻¹ Vᵀ`.
 
 ## Basis-native vs pixel-space methods
 
