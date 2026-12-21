@@ -42,6 +42,12 @@ Unreleased
 
 **Added:**
 
+* ``picslike.BaseLikelihood``: the data-space-independent part of
+  ``PICSLike`` (configuration, map loading, parameter grid, MPI scan, results
+  and saving). A new likelihood subclasses it and implements
+  ``_compute_likelihood_point``. ``PICSLike`` now inherits from it; its
+  public API and results are unchanged.
+
 * ``SpectraManager.label_for_key(key)`` returns the spectrum label a
   ``SpectrumKey`` stands for. Under ``SymmetryMode.SYMMETRIC`` the cross-pair
   ``GC`` key names the ``E_i B_j`` label.
