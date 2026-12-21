@@ -283,6 +283,14 @@ def cumulant_loglike(m, q, d):
     return ind, np.where(np.isfinite(ind), ind + np.nan_to_num(cop, nan=-np.inf), -np.inf)
 
 
+def averaged_dchi2(x):
+    """<-2 ln L> - min over sims; per-sim max removed and far tails clipped so extreme
+    log-pdf values (~ -1e300 at the grid ends) cannot overflow the mean."""
+    ok = np.isfinite(x).all(axis=1)
+    chi = -2 * np.maximum(x[ok] - x[ok].max(axis=1, keepdims=True), -1e6).mean(0)
+    return ok, chi - chi.min()
+
+
 def averaged_check(ll):
     """Truth-free test: argmin <-2 ln L> at A = 1, and width at <dchi2> = 1 equal to
     the scatter of per-sim MLEs, for an exact likelihood."""
@@ -291,16 +299,15 @@ def averaged_check(ll):
         f"{'width<dchi2>=1':>14s} {'MLE scatter':>11s} {'ratio':>6s} {'dropped':>7s}"
     )
     for name, x in ll.items():
-        ok = np.isfinite(x).all(axis=1)
-        chi = -2 * x[ok].mean(0)
-        chi -= chi.min()
+        ok, chi = averaged_dchi2(x)
         inside = A_GRID[chi <= 1]
-        width = (inside.max() - inside.min()) / 2
+        width = (inside.max() - inside.min()) / 2 if inside.size else np.nan
         mle = A_GRID[np.argmax(x[ok], axis=1)]
         scatter = (np.quantile(mle, 0.84) - np.quantile(mle, 0.16)) / 2
         print(
             f"{name:12s} {A_GRID[np.argmin(chi)]:13.3f} {np.median(mle):7.3f} "
-            f"{width:14.3f} {scatter:11.3f} {width / scatter:6.2f} {(~ok).sum():7d}"
+            f"{width:14.3f} {scatter:11.3f} {width / scatter if scatter else np.nan:6.2f} "
+            f"{(~ok).sum():7d}"
         )
 
 
@@ -321,9 +328,7 @@ def plot_averaged(ll, out, title):
     fig, ax = plt.subplots(1, 3, figsize=(18, 5.2))
     for key, (label, c, ls) in show.items():
         x = ll[key]
-        ok = np.isfinite(x).all(axis=1)
-        chi = -2 * x[ok].mean(0)
-        chi -= chi.min()
+        ok, chi = averaged_dchi2(x)
         ax[0].plot(A_GRID, chi, color=c, ls=ls, lw=2, label=label)
         ax[1].plot(A_GRID, np.exp(-0.5 * chi), color=c, ls=ls, lw=2)
         mle = A_GRID[np.argmax(x[ok], axis=1)]
