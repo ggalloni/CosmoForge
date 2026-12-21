@@ -36,8 +36,15 @@ References
 """
 
 from .base import BaseLikelihood
+from .harmonic import HarmonicLike
 from .likelihood_result import LikelihoodResult
 from .parameter_grid import ParameterGrid
 from .picslike import PICSLike
 
-__all__ = ["BaseLikelihood", "PICSLike", "ParameterGrid", "LikelihoodResult"]
+__all__ = [
+    "BaseLikelihood",
+    "HarmonicLike",
+    "PICSLike",
+    "ParameterGrid",
+    "LikelihoodResult",
+]

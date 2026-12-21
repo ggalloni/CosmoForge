@@ -42,6 +42,15 @@ Unreleased
 
 **Added:**
 
+* ``picslike.HarmonicLike``: the Gaussian likelihood evaluated on harmonic
+  coefficients (ADR-0021). It compresses the maps to ``â = N_h V N⁻¹ d`` with
+  ``N_h = (V N⁻¹ Vᵀ)⁻¹`` (``get_alm()``, ``get_N_h()``) and evaluates
+  ``Λ + N_h`` per grid point. Its ``χ²`` and ``ln L`` equal ``PICSLike``'s on
+  ``basis="harmonic"``. It takes the same arguments as ``PICSLike``, defaults
+  to ``basis="harmonic"`` and refuses any other method. It raises
+  ``ValueError`` when the basis keeps more modes than active pixels, or when a
+  mask or ``pixel_filter`` makes ``V N⁻¹ Vᵀ`` singular.
+
 * ``picslike.BaseLikelihood``: the data-space-independent part of
   ``PICSLike`` (configuration, map loading, parameter grid, MPI scan, results
   and saving). A new likelihood subclasses it and implements
