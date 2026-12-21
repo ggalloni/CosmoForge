@@ -71,7 +71,7 @@ def average_figure(out, d, tot, m, q, C, N, F, nn, nav, fg):
     colors = [BLUE, ORANGE, "#00b894", GRAY]
     styles = ["-", "-", "-", "--"]
 
-    fig, ax = plt.subplots(1, 2, figsize=(13, 5.2))
+    fig, ax = plt.subplots(1, 3, figsize=(18, 5.2))
     print(
         f"\n{'method':44s} {'argmin<-2lnL>':>13s} {'med MLE':>7s} "
         f"{'width <dchi2>=1':>15s} {'MLE scatter':>11s} {'failed':>6s}"
@@ -90,6 +90,7 @@ def average_figure(out, d, tot, m, q, C, N, F, nn, nav, fg):
             f"{width:15.3f} {scatter:11.3f} {(~ok).sum():6d}"
         )
         ax[0].plot(Ag, chi, color=c, ls=ls, lw=2, label=name)
+        ax[1].plot(Ag, np.exp(-0.5 * chi), color=c, ls=ls, lw=2)
         ax[0].plot(
             Ag[np.argmin(chi)],
             0,
@@ -99,7 +100,7 @@ def average_figure(out, d, tot, m, q, C, N, F, nn, nav, fg):
             markeredgecolor="white",
             markeredgewidth=1.5,
         )
-        ax[1].hist(
+        ax[2].hist(
             mle,
             bins=np.linspace(0.0, 2.5, 51),
             histtype="step",
@@ -116,14 +117,17 @@ def average_figure(out, d, tot, m, q, C, N, F, nn, nav, fg):
     ax[0].set_ylim(0, 25)
     ax[0].set_ylabel("⟨−2 ln L(A)⟩ − min")
     ax[0].set_title(f"Average over {nav} simulations (dots: minimum)", fontsize=11)
-    ax[1].set_yticks([])
-    ax[1].spines["left"].set_visible(False)
-    ax[1].set_title("Per-simulation maximum-likelihood A", fontsize=11)
+    ax[2].set_yticks([])
+    ax[2].spines["left"].set_visible(False)
+    ax[2].set_title("Per-simulation maximum-likelihood A", fontsize=11)
+    ax[1].set_ylim(0, 1.05)
+    ax[1].set_ylabel("exp(−½ ⟨Δχ²⟩)")
+    ax[1].set_title("Averaged likelihood shape", fontsize=11)
     ax[0].legend(
         frameon=False,
         fontsize=10,
         loc="upper center",
-        bbox_to_anchor=(1.1, -0.16),
+        bbox_to_anchor=(1.7, -0.16),
         ncol=2,
     )
     fig.suptitle(
@@ -131,7 +135,7 @@ def average_figure(out, d, tot, m, q, C, N, F, nn, nav, fg):
         fontsize=13,
         color=INK,
     )
-    fig.subplots_adjust(left=0.06, right=0.98, top=0.86, bottom=0.27, wspace=0.12)
+    fig.subplots_adjust(left=0.05, right=0.99, top=0.86, bottom=0.27, wspace=0.18)
     fig.savefig(out, dpi=200)
 
 
