@@ -174,9 +174,11 @@ def test_filtered_spectra_under_mpi(comm, local_path, config_resolver):
     assert qml.pixel_filter.U is qml.pixel_filter.W
 
     if comm.Get_rank() == 0:
-        spectra = qml.get_power_spectra()
-        assert spectra is not None
-        assert np.all(np.isfinite(spectra))
+        # The filter empties bins, so only the convolved output exists (#105).
+        y, _, _ = qml.get_power_spectra(mode="convolved")
+        assert np.all(np.isfinite(y))
+        with pytest.raises(ValueError, match="near-empty bins"):
+            qml.get_power_spectra()
 
 
 def test_filtered_paths_agree_under_mpi(comm, local_path, config_resolver):

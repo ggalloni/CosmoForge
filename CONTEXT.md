@@ -28,6 +28,7 @@ in issue titles, plans, hypotheses, and test names. Do not paraphrase.
   - `"deconvolved"`: F⁻¹ q (standard C_ℓ estimates, covariance F⁻¹).
   - `"decorrelated"`: F⁻¹ᐟ² q (uncorrelated bandpowers, covariance I).
   - `"convolved"`: q + W (raw, must convolve theory).
+  When a filter or mask empties bins, F is singular and only `"convolved"` is available: the other two raise `ValueError` naming the near-empty bins (issue #105).
 - **q vector** — Raw quadratic estimator output before normalisation.
 
 ## Computation basis
