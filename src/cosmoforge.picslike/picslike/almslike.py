@@ -48,15 +48,23 @@ class ALMSLike(BaseLikelihood):
 
     ``target`` turns it into the **marginal** likelihood of a subset of modes:
     every other mode is integrated out, which for a Gaussian means keeping the
-    ``target`` block of ``â`` and of ``Λ + N_h``. Values are then on the
-    marginal's own scale, not PICSLike's. See :meth:`select_modes` for the
+    ``target`` block of ``â`` and of ``Λ + N_h``. Adding ``condition_on`` gives
+    the **conditional** likelihood of ``target`` given the observed
+    ``condition_on`` modes (anything in neither set is integrated out), so
+    ``ln L(t, g) = ln L_marginal(g) + ln L_conditional(t | g)``. Values are then
+    on their own scale, not PICSLike's. See :meth:`select_modes` for the
     selector forms and :meth:`get_mode_table` for what each mode is.
     """
 
-    def __init__(self, params=None, basis=None, *args, target=None, **kwargs) -> None:
+    def __init__(
+        self, params=None, basis=None, *args, target=None, condition_on=None, **kwargs
+    ) -> None:
         if basis is None:
             basis = "harmonic"
+        if condition_on is not None and target is None:
+            raise ValueError("condition_on needs a target to condition.")
         self._target = target
+        self._condition_on = condition_on
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
@@ -64,6 +72,8 @@ class ALMSLike(BaseLikelihood):
     def _invalidate_data_cache(self) -> None:
         self._alm_cache = None
         self._target_idx = None
+        self._given_idx = None
+        self._cond_cache = None
 
     def _alm_data(self) -> tuple:
         """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached."""
@@ -181,7 +191,16 @@ class ALMSLike(BaseLikelihood):
         self._alm_data()
         if self._target is not None:
             self._target_idx = self.select_modes(self._target)
+        if self._condition_on is not None:
+            self._given_idx = self._select_given(self._target_idx)
         super().compute()
+
+    def _select_given(self, t: np.ndarray) -> np.ndarray:
+        """Modes of ``condition_on``, refused when they overlap the target ``t``."""
+        g = self.select_modes(self._condition_on)
+        if np.intersect1d(t, g).size:
+            raise ValueError("target and condition_on select common modes.")
+        return g
 
     def get_alm(self) -> np.ndarray:
         """GLS harmonic estimate ``â = N_h V N⁻¹ d``, shape (n_modes, n_sims)."""
@@ -199,10 +218,12 @@ class ALMSLike(BaseLikelihood):
             if getattr(self, "_target_idx", None) is None:
                 self._target_idx = self.select_modes(self._target)
             t = self._target_idx
+            chi2_offset = logdet_offset = 0.0
+            if self._condition_on is not None:
+                return self._conditional_point(Lambda, N_h, alm1, alm2, t)
             # shortcut: builds the full Λ to slice it, fine until n_modes² hurts.
             Lambda, N_h = Lambda[np.ix_(t, t)], N_h[np.ix_(t, t)]
             alm1, alm2 = alm1[t], alm2[t]
-            chi2_offset = logdet_offset = 0.0
         C_chol = cholesky_factor(np.asfortranarray(Lambda + N_h), overwrite_a=True)
         logdet = 2.0 * float(np.sum(np.log(np.diag(C_chol[0]))))
         chi_squared = (
@@ -210,3 +231,32 @@ class ALMSLike(BaseLikelihood):
         )
         log_likelihood = -0.5 * (chi_squared + logdet + logdet_offset)
         return chi_squared, log_likelihood
+
+    def _conditional_point(self, Lambda, N_h, alm1, alm2, t) -> tuple:
+        """``χ²`` and ``ln L`` of ``â_t | â_g`` through the Schur complement.
+
+        Everything but ``Λ_tt`` depends on ``Λ_gg`` and ``Λ_tg`` only, so it
+        is cached and reused while the grid leaves those blocks unchanged.
+        """
+        if getattr(self, "_given_idx", None) is None:
+            self._given_idx = self._select_given(t)
+        g = self._given_idx
+        L_gg, L_tg = Lambda[np.ix_(g, g)], Lambda[np.ix_(t, g)]
+        cache = getattr(self, "_cond_cache", None)
+        if (
+            cache is None
+            or not np.array_equal(L_gg, cache[0])
+            or not np.array_equal(L_tg, cache[1])
+        ):
+            C_gg = cholesky_factor(L_gg + N_h[np.ix_(g, g)])
+            C_tg = L_tg + N_h[np.ix_(t, g)]
+            K = cholesky_solve(C_gg, C_tg.T).T  # C_tg C_gg⁻¹
+            R = N_h[np.ix_(t, t)] - K @ C_tg.T  # Σ − Λ_tt
+            r1 = alm1[t] - K @ alm1[g]
+            r2 = alm2[t] - K @ alm2[g] if alm2 is not alm1 else r1
+            cache = self._cond_cache = (L_gg, L_tg, R, r1, r2)
+        _, _, R, r1, r2 = cache
+        S_chol = cholesky_factor(np.asfortranarray(Lambda[np.ix_(t, t)] + R))
+        logdet = 2.0 * float(np.sum(np.log(np.diag(S_chol[0]))))
+        chi_squared = np.einsum("in,in->n", r1, cholesky_solve(S_chol, r2))
+        return chi_squared, -0.5 * (chi_squared + logdet)

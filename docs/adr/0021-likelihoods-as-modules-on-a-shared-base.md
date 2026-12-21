@@ -67,3 +67,15 @@ integrating the dropped modes out equals deprojecting their pixel templates
 (the REML identity), so the marginal matches PICSLike with
 `Filter.from_deprojection(V_gᵀ)` up to a θ-independent constant. The test pins
 this for B with T and E dropped.
+
+## Update (2026-12-21): conditional likelihoods
+
+`ALMSLike(target=t, condition_on=g)` evaluates `â_t | â_g` with mean
+`K â_g`, `K = C_tg C_gg⁻¹`, and covariance `Σ = C_tt − K C_gt`. Everything but
+`Λ_tt` depends on `Λ_gg` and `Λ_tg` alone, so it is cached and reused whenever
+a grid point's blocks equal the cached ones (an `n²` compare against an `n³`
+solve). No flag says "the E sector is fixed": the cache decides from the
+numbers, so a grid that moves `Λ_gg` (tensor EE when r varies, or EB ≠ 0
+coupling the sets) stays exact and only loses the speed-up. Tests pin
+`ln L_marginal(g) + ln L_conditional(t | g) = ln L_joint` for label, ℓ-range and
+arbitrary-index partitions, auto and cross, with and without EB.
