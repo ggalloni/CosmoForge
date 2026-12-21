@@ -1,0 +1,308 @@
+"""Bandpower likelihoods with a fixed foreground: HL variants vs exact pixel likelihood.
+
+Toy study of the "noncentral HL" proposals. One spin-0 field stands in for a
+dust-dominated low-ell spectrum: the statistics are the same (Gaussian CMB+noise
+plus a fixed, non-Gaussian, anisotropic foreground map), and a scalar keeps every
+piece exact and fast.
+
+    d = s(A) + f + n,   s ~ N(0, A S),  n ~ N(0, N),  f fixed (same in every sim)
+
+One parameter A (amplitude of the CMB spectrum, true value 1); the foreground is
+known exactly in every method, so the comparison isolates likelihood *shape*.
+
+Methods (flat prior on A, posterior on a grid). Bandpower methods know only the
+foreground bandpowers F_b; they are judged by calibration over sims (PIT/coverage):
+  pixel_f    exact pixel likelihood d ~ N(f, A S + N): knows the foreground *map*,
+             so it is an information bound, not the bandpower-level truth
+  hl_gauss   HL on C_hat vs A C + F, covariance with Gaussian random foregrounds
+  hl_fixed   option (a): same HL, covariance with the foreground map held fixed
+  hl_sub     option (b): HL on C_hat - F (+ offset), same fixed-foreground covariance
+  fsky_ncx2  f_sky-rescaled noncentral chi^2 per ell (p=1 noncentral Wishart)
+  fsky_cx2   f_sky-rescaled central chi^2 per ell with C + F (Wishart baseline)
+
+Also prints nu_g (CMB+noise) and nu_x (cross term) effective mode counts next to
+f_sky (2 ell + 1): a single-nu noncentral Wishart can only be right if they agree.
+
+Run: uv run python src/cosmoforge.picslike/scripts/noncentral_hl_study.py --nsims 1000
+"""
+
+import argparse
+from pathlib import Path
+
+import healpy as hp
+import numpy as np
+from scipy.special import eval_legendre
+from scipy.stats import chi2, ncx2
+
+NSIDE = 8
+LMAX = 2 * NSIDE
+LMIN = 2
+GAL_CUT_DEG = 20.0
+BEAM_AT_LMAX = 0.1
+NOISE_MATCH_ELL = 10  # deconvolved noise N_ell equals C_ell here
+A_GRID = np.linspace(0.01, 10.0, 2000)  # wide: flat-prior truncation biases coverage
+THEORY_FILE = Path(__file__).resolve().parent / "dls.txt"
+
+
+def theory_cl():
+    raw = np.loadtxt(THEORY_FILE)
+    ell = raw[:, 0].astype(int)
+    cl = np.zeros(LMAX + 1)
+    keep = ell <= LMAX
+    cl[ell[keep]] = raw[keep, 1] * 2 * np.pi / (ell[keep] * (ell[keep] + 1))
+    return cl  # TT shape used as the "CMB" spectrum
+
+
+def foreground_map(cl_cmb, beam, ratio, seed):
+    """Lognormal field x latitude envelope: non-Gaussian, brightest near the mask edge."""
+    rng_state = np.random.get_state()
+    np.random.seed(seed)
+    ell = np.arange(3 * NSIDE)
+    g = hp.synfast(np.where(ell > 0, (ell + 1.0) ** -2.5, 0.0), NSIDE)
+    np.random.set_state(rng_state)
+    theta, _ = hp.pix2ang(NSIDE, np.arange(hp.nside2npix(NSIDE)))
+    envelope = 1.0 / (np.abs(np.cos(theta)) + 0.15)
+    raw = envelope * np.exp(1.5 * g / g.std())
+    alm = hp.map2alm(raw, lmax=LMAX, iter=10)
+    fl = beam.copy()
+    fl[:LMIN] = 0.0  # no monopole/dipole: keep the foreground inside the modelled ells
+    alm = hp.almxfl(alm, fl)
+    f = hp.alm2map(alm, NSIDE, lmax=LMAX)
+    # Scale so the full-sky foreground power is `ratio` x CMB over ell 2..5.
+    cl_f = hp.anafast(f, lmax=LMAX) / beam**2
+    f *= np.sqrt(ratio * cl_cmb[2:6].sum() / cl_f[2:6].sum())
+    return f, hp.anafast(f, lmax=LMAX)
+
+
+def build(args):
+    cl = theory_cl()
+    ell = np.arange(LMAX + 1)
+    sig = np.sqrt(-2 * np.log(BEAM_AT_LMAX) / (LMAX * (LMAX + 1)))
+    beam = np.exp(-0.5 * ell * (ell + 1) * sig**2)
+    npix = hp.nside2npix(NSIDE)
+
+    theta, _ = hp.pix2ang(NSIDE, np.arange(npix))
+    obs = np.abs(np.pi / 2 - theta) > np.radians(GAL_CUT_DEG)
+    fsky = obs.mean()
+
+    vec = np.array(hp.pix2vec(NSIDE, np.where(obs)[0])).T
+    cosang = np.clip(vec @ vec.T, -1.0, 1.0)
+    ells = np.arange(LMIN, LMAX + 1)
+    # P_l: derivative of the pixel covariance w.r.t. C_l (beam absorbed).
+    P = np.array(
+        [
+            (2 * ll + 1) / (4 * np.pi) * beam[ll] ** 2 * eval_legendre(ll, cosang)
+            for ll in ells
+        ]
+    )
+    S = np.tensordot(cl[ells], P, axes=1)
+
+    n_white = cl[NOISE_MATCH_ELL] * beam[NOISE_MATCH_ELL] ** 2
+    sigma_pix = np.sqrt(n_white * npix / (4 * np.pi))
+    Nd = np.full(obs.sum(), sigma_pix**2)
+
+    f_full, cl_f_full = foreground_map(cl, beam, args.fg_ratio, args.seed + 1)
+    return dict(
+        cl=cl,
+        beam=beam,
+        obs=obs,
+        fsky=fsky,
+        ells=ells,
+        P=P,
+        S=S,
+        Nd=Nd,
+        sigma_pix=sigma_pix,
+        f=f_full[obs],
+        cl_f_full=cl_f_full,
+    )
+
+
+def qml_setup(m):
+    C = m["S"] + np.diag(m["Nd"])
+    Ci = np.linalg.inv(C)
+    CiP = np.einsum("ij,bjk->bik", Ci, m["P"])  # C^-1 P_b
+    fisher = 0.5 * np.einsum("aij,bji->ab", CiP, CiP)
+    Finv = np.linalg.inv(fisher)
+    bN = 0.5 * np.einsum("bij,ji->b", CiP, Ci * m["Nd"][None, :])  # tr(C^-1 P C^-1 N)/2
+    N_b = Finv @ bN
+
+    def y(maps):  # maps: (n_obs, k) -> unnormalised QML y_b, (k, nb)
+        z = Ci @ maps
+        return 0.5 * np.einsum("ik,bij,jk->kb", z, m["P"], z)
+
+    zf = Ci @ m["f"]
+    F_b = Finv @ y(m["f"][:, None])[0]
+    w = np.einsum("bij,j->bi", m["P"], zf)
+    cov_cross = Finv @ (w @ Ci @ w.T) @ Finv  # 4 f E C E f, deconvolved
+    cov_g = Finv
+
+    # Gaussian random foreground with the full-sky foreground spectrum.
+    Sfg = np.tensordot(m["cl_f_full"][m["ells"]] / m["beam"][m["ells"]] ** 2, m["P"], 1)
+    T = C + Sfg
+    A_ = np.einsum("bij,jk->bik", CiP, Ci @ T)
+    cov_gauss_fg = Finv @ (0.5 * np.einsum("aij,bji->ab", A_, A_)) @ Finv
+    return dict(
+        Ci=Ci,
+        y=y,
+        Finv=Finv,
+        N_b=N_b,
+        F_b=F_b,
+        cov_g=cov_g,
+        cov_cross=cov_cross,
+        cov_gauss_fg=cov_gauss_fg,
+    )
+
+
+def simulate(m, nsims, seed):
+    rng = np.random.default_rng(seed)
+    np.random.seed(seed)  # synalm draws from the legacy global generator
+    s = np.array(
+        [
+            hp.alm2map(
+                hp.almxfl(hp.synalm(m["cl"], lmax=LMAX), m["beam"]), NSIDE, lmax=LMAX
+            )[m["obs"]]
+            for _ in range(nsims)
+        ]
+    ).T
+    n = rng.normal(0.0, m["sigma_pix"], s.shape)
+    return s, n
+
+
+def hl_g(x):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.sign(x - 1) * np.sqrt(2 * (x - np.log(x) - 1))
+
+
+def hl_loglike(chat_tot, model_tot, fid_tot, cov):
+    """-0.5 X^T M^-1 X with X_b = fid_b g(chat_b/model_b). chat (k,nb), model (G,nb)."""
+    x = chat_tot[:, None, :] / model_tot[None, :, :]
+    X = fid_tot * hl_g(x)
+    Mi = np.linalg.inv(cov)
+    ll = -0.5 * np.einsum("kgb,bc,kgc->kg", X, Mi, X)
+    return np.where(np.all(x > 0, axis=-1), ll, -np.inf)
+
+
+def summarize(loglikes):
+    """Posterior mean/std and PIT u = P(A < 1 | data): calibrated iff u ~ Uniform(0,1)."""
+    out = {}
+    i1 = np.searchsorted(A_GRID, 1.0)
+    for name, ll in loglikes.items():
+        ok = np.isfinite(ll).any(axis=1)
+        with np.errstate(invalid="ignore"):
+            p = np.exp(ll - np.max(ll, axis=1, keepdims=True))
+        p = np.nan_to_num(p)
+        p /= np.maximum(p.sum(axis=1, keepdims=True), 1e-300)
+        mean = p @ A_GRID
+        std = np.sqrt(np.maximum(p @ A_GRID**2 - mean**2, 0))
+        u = p[:, :i1].sum(axis=1)
+        out[name] = dict(mean=mean, std=std, u=u, ok=ok)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--nsims", type=int, default=1000)
+    ap.add_argument(
+        "--fg-ratio",
+        type=float,
+        default=10.0,
+        help="full-sky foreground / CMB power over ell 2-5",
+    )
+    ap.add_argument("--seed", type=int, default=1234)
+    args = ap.parse_args()
+
+    m = build(args)
+    q = qml_setup(m)
+    ells = m["ells"]
+    C_ell, N_b, F_b = m["cl"][ells], q["N_b"], q["F_b"]
+    print(
+        f"nside={NSIDE} lmax={LMAX} fsky={m['fsky']:.3f} n_obs={m['obs'].sum()} "
+        f"fg_ratio={args.fg_ratio}"
+    )
+
+    # --- effective mode counts -------------------------------------------------
+    G = C_ell + N_b
+    nu_g = 2 * G**2 / np.diag(q["cov_g"])
+    nu_x = 4 * G * F_b / np.diag(q["cov_cross"])
+    print("\n ell   F/C     nu_fsky   nu_g    nu_x   nu_x/nu_g")
+    for i, ell in enumerate(ells):
+        print(
+            f"{ell:4d} {F_b[i] / C_ell[i]:7.2f} {m['fsky'] * (2 * ell + 1):8.2f} "
+            f"{nu_g[i]:7.2f} {nu_x[i]:7.2f} {nu_x[i] / nu_g[i]:8.2f}"
+        )
+
+    # --- sims --------------------------------------------------------------------
+    s, n = simulate(m, args.nsims, args.seed)
+    d = s + n + m["f"][:, None]
+    chat = q["y"](d) @ q["Finv"].T - N_b  # deconvolved, noise bias removed
+
+    # Self-check: the analytic fixed-foreground covariance matches the sims.
+    cov_mc = np.cov(chat.T)
+    cov_an = q["cov_g"] + q["cov_cross"]
+    r = np.diag(cov_mc) / np.diag(cov_an)
+    print(
+        f"\nself-check  var_MC / var_analytic per ell: min {r.min():.2f} "
+        f"max {r.max():.2f}  (expect ~1 +- {np.sqrt(2 / args.nsims) * 3:.2f})"
+    )
+    z = (chat.mean(0) - C_ell - F_b) / np.sqrt(np.diag(cov_an) / args.nsims)
+    print(
+        f"            mean bias z = (<C_hat> - C - F) / (sigma/sqrt(nsims)), "
+        f"max |z| over ells: {np.abs(z).max():.2f} (expect < ~3.5)"
+    )
+
+    # --- likelihoods on the A grid ---------------------------------------------
+    AC = A_GRID[:, None] * C_ell[None, :]  # (G, nb)
+    ll = {}
+
+    # pixel_f: exact pixel likelihood with f known; whiten with N, diagonalise S once.
+    w = 1 / np.sqrt(m["Nd"])
+    lam, U = np.linalg.eigh(w[:, None] * m["S"] * w[None, :])
+    lam = np.clip(lam, 0, None)
+    r2 = (U.T @ (w[:, None] * (d - m["f"][:, None]))).T ** 2  # (k, n)
+    denom = A_GRID[None, :] * lam[:, None] + 1.0  # (n, G)
+    ll["pixel_f"] = -0.5 * (r2 @ (1 / denom) + np.log(denom).sum(0)[None, :])
+
+    tot = chat + N_b
+    fid_tot = C_ell + F_b + N_b
+    ll["hl_gauss"] = hl_loglike(tot, AC + F_b + N_b, fid_tot, q["cov_gauss_fg"])
+    ll["hl_fixed"] = hl_loglike(tot, AC + F_b + N_b, fid_tot, cov_an)
+    off = 3 * np.sqrt(np.diag(q["cov_cross"]))
+    ll["hl_sub"] = hl_loglike(tot - F_b + off, AC + N_b + off, C_ell + N_b + off, cov_an)
+
+    nu = m["fsky"] * (2 * ells + 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        scale = (AC + N_b)[None] / nu  # (1, G, nb)
+        xs = tot[:, None, :] / scale
+        lpdf = ncx2.logpdf(xs, nu, nu * F_b / (AC + N_b)[None]) - np.log(scale)
+        ll["fsky_ncx2"] = np.nan_to_num(lpdf, nan=-np.inf).sum(-1)
+        scale_c = (AC + F_b + N_b)[None] / nu
+        lpdf = chi2.logpdf(tot[:, None, :] / scale_c, nu) - np.log(scale_c)
+        ll["fsky_cx2"] = np.nan_to_num(lpdf, nan=-np.inf).sum(-1)
+
+    res = summarize(ll)
+    sig_fisher = 1 / np.sqrt(C_ell @ np.linalg.solve(cov_an, C_ell))
+    print(
+        f"\nbandpower Fisher bound sigma_A = {sig_fisher:.3f}  "
+        "(pixel_f knows the foreground *map*, so it can beat this: reference only)"
+    )
+    print("calibration over sims (A_true = 1): u = P(A<1|data) should be Uniform(0,1)")
+    print(
+        f"{'method':10s} {'<mean>':>7s} {'<std>':>7s} {'std/sigF':>8s} {'cover68':>7s} "
+        f"{'cover95':>7s} {'<u>':>6s} {'KS_u':>6s} {'failed':>6s}"
+    )
+    for name, v in res.items():
+        ok = v["ok"]
+        u = np.sort(v["u"][ok])
+        ks = np.max(np.abs(u - (np.arange(u.size) + 0.5) / u.size))
+        print(
+            f"{name:10s} {v['mean'][ok].mean():7.3f} {v['std'][ok].mean():7.3f} "
+            f"{v['std'][ok].mean() / sig_fisher:8.2f} "
+            f"{np.mean((u > 0.16) & (u < 0.84)):7.3f} "
+            f"{np.mean((u > 0.025) & (u < 0.975)):7.3f} {u.mean():6.3f} {ks:6.3f} "
+            f"{(~ok).sum():6d}"
+        )
+    print(f"(KS_u 95% threshold ~ {1.36 / np.sqrt(args.nsims):.3f})")
+
+
+if __name__ == "__main__":
+    main()
