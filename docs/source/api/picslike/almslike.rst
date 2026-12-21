@@ -1,9 +1,9 @@
-HarmonicLike Class
-==================
+ALMSLike Class
+==============
 
-.. currentmodule:: picslike.harmonic
+.. currentmodule:: picslike.almslike
 
-``HarmonicLike`` evaluates the Gaussian likelihood on the harmonic modes kept by
+``ALMSLike`` (Alm-based Lossless Masked-Sky Likelihood) evaluates the Gaussian likelihood on the harmonic modes kept by
 the computation basis instead of on pixels. With ``M = V N⁻¹ Vᵀ`` the maps are
 compressed once to the generalised-least-squares estimate
 
@@ -18,17 +18,17 @@ back, so ``χ²`` and ``ln L`` equal those of
 
 The estimate exists only when ``M`` is positive definite: no more modes than
 active pixels, and no mode removed by the mask or a ``pixel_filter``.
-Otherwise ``HarmonicLike`` raises ``ValueError`` (ADR-0021).
+Otherwise ``ALMSLike`` raises ``ValueError`` (ADR-0021).
 
 .. code-block:: python
 
-   from picslike import HarmonicLike
+   from picslike import ALMSLike
 
-   like = HarmonicLike(params="config.yaml")   # basis="harmonic" by default
+   like = ALMSLike(params="config.yaml")  # basis="harmonic" by default
    like.run()
    alm, N_h = like.get_alm(), like.get_N_h()
 
-.. autoclass:: HarmonicLike
+.. autoclass:: ALMSLike
    :no-index:
    :members:
    :undoc-members:

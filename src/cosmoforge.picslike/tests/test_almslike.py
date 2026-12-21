@@ -1,10 +1,10 @@
-"""HarmonicLike reproduces PICSLike's harmonic-basis likelihood through â."""
+"""ALMSLike reproduces PICSLike's harmonic-basis likelihood through â."""
 
 import numpy as np
 import pytest
 import yaml
 
-from picslike import HarmonicLike, PICSLike
+from picslike import ALMSLike, PICSLike
 
 
 def _setup(cls, cfg, **kwargs):
@@ -33,7 +33,7 @@ def tqu_cfg(config_resolver):
 @pytest.mark.parametrize("do_cross", [False, True])
 def test_matches_picslike_harmonic(tqu_cfg, do_cross):
     ref = _setup(PICSLike, tqu_cfg, basis="harmonic")
-    alm = _setup(HarmonicLike, tqu_cfg)
+    alm = _setup(ALMSLike, tqu_cfg)
     if do_cross:
         rng = np.random.default_rng(20261221)
         maps2 = ref.maps1 + 0.01 * rng.standard_normal(ref.maps1.shape)
@@ -57,26 +57,26 @@ def test_matches_picslike_harmonic(tqu_cfg, do_cross):
 
 def test_refuses_more_modes_than_pixels(tqu_cfg):
     tqu_cfg["lmax"] = 16
-    alm = _setup(HarmonicLike, tqu_cfg)
+    alm = _setup(ALMSLike, tqu_cfg)
     with pytest.raises(ValueError, match="n_modes"):
         alm.get_alm()
 
 
 def test_refuses_non_harmonic_basis(tqu_cfg):
     with pytest.raises(ValueError, match="harmonic"):
-        HarmonicLike(params=tqu_cfg, basis="pixel")
+        ALMSLike(params=tqu_cfg, basis="pixel")
     with pytest.raises(ValueError, match="harmonic"):
-        HarmonicLike(tqu_cfg, "pixel")
+        ALMSLike(tqu_cfg, "pixel")
 
 
 def test_run_refuses_before_scanning(tqu_cfg):
     tqu_cfg["lmax"] = 16
     with pytest.raises(ValueError, match="n_modes"):
-        HarmonicLike(tqu_cfg, "harmonic").run()
+        ALMSLike(tqu_cfg, "harmonic").run()
 
 
 def test_run_end_to_end(tqu_cfg):
-    alm = HarmonicLike(params=tqu_cfg)
+    alm = ALMSLike(params=tqu_cfg)
     alm.run()
     assert np.all(np.isfinite(alm.get_log_likelihood()))
     assert set(alm.get_best_fit()) == {"amplitude", "tilt"}
@@ -88,7 +88,7 @@ def test_matches_picslike_harmonic_temperature_only(config_resolver, tqu_cfg):
     cfg["lmax"] = 8
     cfg["beam_file"] = tqu_cfg["beam_file"]  # T config's beam path is not resolved
     ref = _setup(PICSLike, cfg, basis="harmonic")
-    alm = _setup(HarmonicLike, cfg)
+    alm = _setup(ALMSLike, cfg)
     point = next(iter(ref.parameter_grid.grid_points))
     chi2_ref, lnl_ref = ref._compute_likelihood_point(point)
     chi2, lnl = alm._compute_likelihood_point(point)

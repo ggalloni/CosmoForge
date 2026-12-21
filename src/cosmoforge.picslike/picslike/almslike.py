@@ -1,5 +1,7 @@
 """
-Harmonic-space (alm) form of the Gaussian likelihood.
+ALMSLike: Alm-based Lossless Masked-Sky Likelihood.
+
+The harmonic-space (alm) form of the Gaussian likelihood.
 
 The pixel likelihood with ``C = N + Vᵀ Λ V`` is rewritten on the harmonic
 modes kept by the computation basis. With ``M = V N⁻¹ Vᵀ`` and
@@ -12,7 +14,7 @@ is Gaussian with covariance ``Λ + N_h``, and
     dᵀ C⁻¹ d + ln|C| = âᵀ (Λ + N_h)⁻¹ â + ln|Λ + N_h|
                        + [dᵀ N⁻¹ d − bᵀ N_h b + ln|N| + ln|M|].
 
-The bracket does not depend on the spectra. :class:`HarmonicLike` adds it
+The bracket does not depend on the spectra. :class:`ALMSLike` adds it
 back, so its ``χ²`` and ``ln L`` equal :class:`picslike.PICSLike`'s on the
 same harmonic basis.
 ``N`` is the basis's effective noise (it includes ``S_fixed`` when the basis
@@ -31,9 +33,12 @@ from cosmocore import cholesky_factor, cholesky_solve
 from .base import BaseLikelihood
 
 
-class HarmonicLike(BaseLikelihood):
+class ALMSLike(BaseLikelihood):
     """
-    Gaussian likelihood evaluated on harmonic coefficients.
+    ALMSLike: Alm-based Lossless Masked-Sky Likelihood.
+
+    The Gaussian likelihood evaluated on harmonic coefficients. Lossless: it
+    equals the pixel likelihood exactly on a masked sky.
 
     Takes the same arguments as :class:`picslike.PICSLike`; ``basis`` must
     select the harmonic method (the default here). After setup,
@@ -46,9 +51,7 @@ class HarmonicLike(BaseLikelihood):
             basis = "harmonic"
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
-            raise ValueError(
-                f"HarmonicLike needs basis method 'harmonic'; got {basis!r}."
-            )
+            raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
 
     def _invalidate_data_cache(self) -> None:
         self._alm_cache = None
@@ -60,7 +63,7 @@ class HarmonicLike(BaseLikelihood):
         bm = self.basis_manager
         if bm._V_Ninv_VT.shape[0] > self.maps1.shape[0]:
             raise ValueError(
-                f"HarmonicLike needs n_modes ({bm._V_Ninv_VT.shape[0]}) <= "
+                f"ALMSLike needs n_modes ({bm._V_Ninv_VT.shape[0]}) <= "
                 f"n_pix ({self.maps1.shape[0]}); lower lmax or widen the mask."
             )
         try:

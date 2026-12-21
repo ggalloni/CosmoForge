@@ -42,7 +42,8 @@ Unreleased
 
 **Added:**
 
-* ``picslike.HarmonicLike``: the Gaussian likelihood evaluated on harmonic
+* ``picslike.ALMSLike`` (Alm-based Lossless Masked-Sky Likelihood): the
+  Gaussian likelihood evaluated on harmonic
   coefficients (ADR-0021). It compresses the maps to ``â = N_h V N⁻¹ d`` with
   ``N_h = (V N⁻¹ Vᵀ)⁻¹`` (``get_alm()``, ``get_N_h()``) and evaluates
   ``Λ + N_h`` per grid point. Its ``χ²`` and ``ln L`` equal ``PICSLike``'s on

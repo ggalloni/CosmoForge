@@ -85,7 +85,7 @@ Core Analysis Classes
 
    picslike/picslike
    picslike/base
-   picslike/harmonic
+   picslike/almslike
    picslike/parameter_grid
    picslike/likelihood_result
    picslike/cli

@@ -27,17 +27,17 @@ On the same harmonic basis the alm form gives exactly the number
 1. **Layout.** Every grid likelihood subclasses `picslike.base.BaseLikelihood`,
    which owns configuration, map loading, the parameter grid, the MPI scan,
    results and I/O. Each likelihood is a module of the `picslike` package
-   (`picslike.py` for pixels, `harmonic.py` for alm), not its own package. A
+   (`picslike.py` for pixels, `almslike.py` for alm), not its own package. A
    likelihood becomes a package only when it needs a different dependency set
    or release cadence. `BaseLikelihood` is a module of its own, so that move
    stays mechanical.
-2. **Validity.** `HarmonicLike` requires `M = V N⁻¹ Vᵀ` to be positive
+2. **Validity.** `ALMSLike` (Alm-based Lossless Masked-Sky Likelihood) requires `M = V N⁻¹ Vᵀ` to be positive
    definite. It raises `ValueError` when `n_modes > n_pix`, or when the
    Cholesky factorisation of `M` fails (a mask or `pixel_filter` removing modes
    the basis keeps). It does not truncate or regularise: a silently dropped
    mode would change the likelihood. `PICSLike` stays the tool for those
    configurations.
-3. **Normalisation.** `HarmonicLike` adds back the spectrum-independent terms
+3. **Normalisation.** `ALMSLike` adds back the spectrum-independent terms
    (`dᵀN⁻¹d − bᵀN_h b` to `χ²`, `ln|N| + ln|M|` to the log determinant). Its
    `χ²` and `ln L` therefore equal `PICSLike`'s, and the two can be compared or
    combined directly.
@@ -47,7 +47,7 @@ On the same harmonic basis the alm form gives exactly the number
 - The full alm likelihood duplicates PICSLike's harmonic path numerically. A
   test pins the two together at `rtol = 1e-9` (auto and cross), so a basis
   change that breaks one breaks the test.
-- `HarmonicLike` reads `HarmonicBasis` internals (`_V_N_inv`, `_V_Ninv_VT`,
+- `ALMSLike` reads `HarmonicBasis` internals (`_V_N_inv`, `_V_Ninv_VT`,
   `_N_chol`, `_log_det_N`), as PICSLike's SMW path already does.
 - Marginal and conditional likelihoods on `â` are the next step. They are
-  methods on `HarmonicLike`, not new classes.
+  methods on `ALMSLike`, not new classes.
