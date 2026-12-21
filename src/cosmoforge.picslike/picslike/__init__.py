@@ -35,9 +35,16 @@ References
    Astron. Astrophys. 641, A5 (2020)
 """
 
+from .almslike import ALMSLike
 from .base import BaseLikelihood
 from .likelihood_result import LikelihoodResult
 from .parameter_grid import ParameterGrid
 from .picslike import PICSLike
 
-__all__ = ["BaseLikelihood", "PICSLike", "ParameterGrid", "LikelihoodResult"]
+__all__ = [
+    "BaseLikelihood",
+    "ALMSLike",
+    "PICSLike",
+    "ParameterGrid",
+    "LikelihoodResult",
+]

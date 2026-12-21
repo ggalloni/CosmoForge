@@ -143,6 +143,15 @@ class BaseLikelihood(Core, MPISharedMemoryMixin):
             self.collection.spectra_manager, lmax=self.lmax_signal
         )
 
+    def _point_c_ell(self, param_point: tuple) -> dict:
+        """Load ``param_point``'s spectra and return the basis ``C_ell`` input."""
+        self._set_point_spectra(param_point)
+        fields = self.collection.fields
+        if len(fields) > 1 or any(f.spin == 2 for f in fields):
+            C_ell_dict, _ = self.collection.spectra_manager.build_inputs()
+            return C_ell_dict
+        return {(0, 0, 0): self.collection.spectra_manager.get_cls(0, 0, 0)}
+
     def setup_computation_basis(self, *args, **kwargs):
         """
         Build the computation basis, dropping any cached SMW data first.

@@ -317,6 +317,22 @@ class PICSLike(BaseLikelihood):  # run, compute, getters, save_results live on t
         """Save results to file."""
 ```
 
+### ALMSLike Class
+
+ALMSLike (Alm-based Lossless Masked-Sky Likelihood) takes the same arguments and
+workflow as `PICSLike`, evaluated on harmonic coefficients: the maps are compressed once to `â = N_h V N⁻¹ d` and each grid point factors
+`Λ + N_h`. Its `χ²` and `ln L` equal `PICSLike(basis="harmonic")`'s. It needs
+`V N⁻¹ Vᵀ` positive definite (no more modes than active pixels) and raises
+otherwise; see ADR-0021.
+
+```python
+from picslike import ALMSLike
+
+like = ALMSLike(params="config.yaml")
+like.run()
+alm, N_h = like.get_alm(), like.get_N_h()
+```
+
 ### ParameterGrid Class
 
 ```python

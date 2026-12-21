@@ -19,6 +19,10 @@ agent-facing convention that governs when an ADR should be written.
 - [ADR-0020 — Filters are restriction to the operator's range, unified with compression](0020-filters-as-restriction-to-range.md). A pixel-space filter is a subspace: the analysis runs inside `range(F)`, recorded as the operator's thin SVD, with the ridge kept only as a test oracle. One seam per object, always the end object (`V` once, `S` once, the binned `E_b` once per bin). Field-block structure is off wholesale under a filter, and the basis layer's `n_components` is documented as a *field* count.
 - [ADR-0018 — Auto basis is the true default; `compression=` → `basis=`](0018-auto-basis-default-and-kwarg-rename.md). Realises ADR-0003's auto default at the orchestration layer; renames the constructor kwarg; establishes the post-1.0 deprecation-shim policy (retires ADR-0002/0013 no-shim precedent).
 
+
+### Likelihoods
+- [ADR-0021 — Likelihoods are modules on a shared base; the alm likelihood refuses a singular M](0021-likelihoods-as-modules-on-a-shared-base.md). `BaseLikelihood` owns the grid/MPI/I/O workflow; `PICSLike` and `ALMSLike` are modules of `picslike`. `ALMSLike` raises when `V N⁻¹ Vᵀ` is singular instead of truncating, and reproduces PICSLike's `χ²` and `ln L` exactly.
+
 ### Systematics and foregrounds
 - [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` deferred.
 

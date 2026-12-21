@@ -59,7 +59,6 @@ import time
 import numpy as np
 
 from cosmocore import (
-    SpectrumKey,
     cholesky_solve,
     matrix_inverse_symm,
     matrix_slogdet_symm,
@@ -223,20 +222,7 @@ class PICSLike(BaseLikelihood):
 
         if use_basis:
             bm = self.basis_manager
-            self._set_point_spectra(param_point)
-
-            has_spin2 = any(f.spin == 2 for f in self.collection.fields)
-            is_multi_field = len(self.collection.fields) > 1 or has_spin2
-
-            if is_multi_field:
-                C_ell_dict = self._build_c_ell_dict()
-                C_ell_input = C_ell_dict
-            else:
-                C_ell_input = self.collection.spectra_manager.get_cls(0, 0, 0)
-
-            self.log(f"C_ell set for parameters: {param_point}", level=3)
-
-            C_ell_arg = C_ell_dict if is_multi_field else {(0, 0, 0): C_ell_input}
+            C_ell_arg = self._point_c_ell(param_point)
 
             if bm.method == "harmonic":
                 # SMW fast path reaches into HarmonicBasis-private state
@@ -306,8 +292,3 @@ class PICSLike(BaseLikelihood):
         log_likelihood = -0.5 * (chi_squared + logdet)
 
         return chi_squared, log_likelihood
-
-    def _build_c_ell_dict(self) -> dict[SpectrumKey, np.ndarray]:
-        """Build C_ell_dict from spectra_manager for compressed operations."""
-        C_ell_dict, _ = self.collection.spectra_manager.build_inputs()
-        return C_ell_dict
