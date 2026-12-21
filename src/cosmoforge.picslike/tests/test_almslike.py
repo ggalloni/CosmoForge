@@ -72,10 +72,53 @@ def test_refuses_non_harmonic_basis(tqu_cfg):
         ALMSLike(tqu_cfg, "pixel")
 
 
-def test_run_refuses_before_scanning(tqu_cfg):
+def test_run_with_target_refuses_before_scanning(tqu_cfg):
     tqu_cfg["lmax"] = 16
     with pytest.raises(ValueError, match="n_modes"):
-        ALMSLike(tqu_cfg, "harmonic").run()
+        ALMSLike(tqu_cfg, "harmonic", target="B").run()
+
+
+@pytest.mark.parametrize("do_cross", [False, True])
+def test_singular_m_matches_the_pixel_likelihood(tqu_cfg, tmp_path, do_cross):
+    """More modes than pixels: no â, but the full likelihood and its file hold."""
+    tqu_cfg["lmax"] = 16
+    alm = _setup(ALMSLike, tqu_cfg)
+    ref = _setup(PICSLike, tqu_cfg, basis=False)
+    if do_cross:
+        rng = np.random.default_rng(20261221)
+        maps2 = alm.maps1 + 0.01 * rng.standard_normal(alm.maps1.shape)
+        for pl in (alm, ref):
+            pl.params.do_cross = True
+            pl.maps2 = maps2
+            pl._invalidate_data_cache()
+    alm.save_data(tmp_path / "alm.fits")
+    loaded = _load(dict(tqu_cfg, do_cross=do_cross), tmp_path / "alm.fits")
+    for point in ref.parameter_grid.grid_points:
+        expected = ref._compute_likelihood_point(point)
+        for pl in (alm, loaded):
+            np.testing.assert_allclose(
+                pl._compute_likelihood_point(point), expected, rtol=1e-8
+            )
+    with pytest.raises(ValueError, match="N_h do not exist"):
+        loaded.get_N_h()
+
+
+def test_zero_bb_is_a_valid_spectrum(tqu_cfg):
+    """Λ may be singular (no B signal); only an indefinite Λ is refused."""
+    alm = _setup(ALMSLike, tqu_cfg)
+    Lambda = alm.basis_manager._build_lambda_matrix(
+        alm._point_c_ell(alm.parameter_grid.grid_points[0])
+    )
+    b = alm.select_modes("B")
+    Lambda[:, b] = Lambda[b, :] = 0.0
+    a, _, N_h, chi2_off, logdet_off = alm._alm_data()
+    C = Lambda + N_h
+    chi2 = np.einsum("in,in->n", a, np.linalg.solve(C, a)) + chi2_off
+    expected = -0.5 * (chi2 + np.linalg.slogdet(C)[1] + logdet_off)
+    np.testing.assert_allclose(alm._full_point(Lambda)[1], expected, rtol=1e-9)
+    Lambda[b, b] = -1.0
+    with pytest.raises(np.linalg.LinAlgError, match="^dpotrf"):
+        alm._full_point(Lambda)
 
 
 def test_run_refuses_a_bad_target_before_scanning(tqu_cfg):

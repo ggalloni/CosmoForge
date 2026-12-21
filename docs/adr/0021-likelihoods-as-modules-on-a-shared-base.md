@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-21).
+Accepted (2026-12-21). Decision 2 and the saved-data format are superseded by the
+last update: the full likelihood no longer needs `M` invertible.
 
 ## Context
 
@@ -110,3 +111,27 @@ noise or basis.
 Spectra, beam and grid still come from the config: the file is data, not
 theory. Multipoles outside the basis range stay frozen in `N_h` at the
 writer's fiducial.
+
+## Update (2026-12-21): the full likelihood works with a singular M
+
+On real masks `M` is singular to working precision well before
+`n_modes > n_pix`: with polarisation on 54% of the sky at `nside = 16`,
+`lmax = 29`, 46 of the 1792 E and B modes have eigenvalues below `1e-12` of the
+largest. Decision 2 then refused the whole likelihood, although only `â` and
+`N_h` are undefined.
+
+- **Evaluation.** With `R = Λ^{1/2}` (block-diagonal in `(ℓ, m)`, so sparse),
+  `dᵀC⁻¹d = dᵀN⁻¹d − (Rb)ᵀ(I + RMR)⁻¹(Rb)` and
+  `ln|C| = ln|N| + ln|I + RMR|`, with `b = V N⁻¹ d`. The matrix to factor has
+  eigenvalues `≥ 1`, whatever `M` is, and `Λ` may be singular (no B signal).
+- **Saved data.** The file holds `M`, `B1` (`B2`), `DND` and `ln|N|` instead of
+  `â`, `N_h` and their offsets (`CFVERS = 2`). A reader outside CosmoForge gets
+  `N_h = M⁻¹` and `â = N_h b` when they exist. Version 1 was never released and is
+  refused.
+- **`â`, `N_h`, `target` and `condition_on` still need `M` invertible** and raise
+  otherwise. The check is now on the reciprocal condition number (`1e-12`): a
+  Cholesky factorisation can succeed on round-off and return a meaningless `N_h`.
+- **Rejected: `M + εI`.** It is a prior on every mode, so it changes the
+  likelihood, and it needs a tuned `ε`. On those masks `ε` between `1e-12` and
+  `1e-8` of the largest eigenvalue keeps `ln L` differences to about `1e-3` or
+  better; below, round-off dominates, above, the prior does.

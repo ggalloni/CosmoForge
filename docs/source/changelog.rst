@@ -52,14 +52,14 @@ Unreleased
   that read outside the mask. Refused with ``compress=True``, ``epsilon`` and
   ``mode_fraction``.
 
-* ``ALMSLike.save_data(path)`` writes the compressed data (``â``, ``N_h``,
-  the spectrum-independent offsets and the mode table) to a FITS file,
+* ``ALMSLike.save_data(path)`` writes the compressed data (``M = V N⁻¹ Vᵀ``,
+  ``b = V N⁻¹ d``, ``dᵀN⁻¹d``, ``ln|N|`` and the mode table) to a FITS file,
   and ``ALMSLike(params, alm_data=path)`` reads them back: no maps, mask,
   noise covariance or basis are built, only the config's fields, spectra,
   beam and parameter grid. Full, marginal and conditional likelihoods match
   the run that wrote the file. Labels, spins, ``nside`` and ``do_cross`` must
   match the file. Multipoles outside the basis range stay folded into
-  ``N_h`` at the fiducial used when the file was written (ADR-0021).
+  ``N`` at the fiducial used when the file was written (ADR-0021).
   ``pixel_filter`` and ``signal_operator`` are already inside the saved data,
   so passing either with ``alm_data`` is refused; the ``SIGNALOP`` header key
   says whether an operator was applied.
@@ -91,13 +91,15 @@ Unreleased
 
 * ``picslike.ALMSLike`` (Alm-based Lossless Masked-Sky Likelihood): the
   Gaussian likelihood evaluated on harmonic
-  coefficients (ADR-0021). It compresses the maps to ``â = N_h V N⁻¹ d`` with
-  ``N_h = (V N⁻¹ Vᵀ)⁻¹`` (``get_alm()``, ``get_N_h()``) and evaluates
-  ``Λ + N_h`` per grid point. Its ``χ²`` and ``ln L`` equal ``PICSLike``'s on
+  coefficients (ADR-0021). It compresses the maps to ``b = V N⁻¹ d`` and
+  ``M = V N⁻¹ Vᵀ`` and factors one ``n_modes`` matrix per grid point, for any
+  mask. Its ``χ²`` and ``ln L`` equal ``PICSLike``'s on
   ``basis="harmonic"``. It takes the same arguments as ``PICSLike``, defaults
-  to ``basis="harmonic"`` and refuses any other method. It raises
+  to ``basis="harmonic"`` and refuses any other method. ``get_alm()`` and
+  ``get_N_h()`` return ``â = N_h b`` and ``N_h = M⁻¹``; they and ``target=`` raise
   ``ValueError`` when the basis keeps more modes than active pixels, or when a
-  mask or ``pixel_filter`` makes ``V N⁻¹ Vᵀ`` singular.
+  mask or ``pixel_filter`` makes ``M`` singular to working precision. Files
+  written by a development version before this form must be written again.
 
 * ``picslike.BaseLikelihood``: the data-space-independent part of
   ``PICSLike`` (configuration, map loading, parameter grid, MPI scan, results

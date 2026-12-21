@@ -14,14 +14,21 @@ is Gaussian with covariance ``Λ + N_h``, and
     dᵀ C⁻¹ d + ln|C| = âᵀ (Λ + N_h)⁻¹ â + ln|Λ + N_h|
                        + [dᵀ N⁻¹ d − bᵀ N_h b + ln|N| + ln|M|].
 
-The bracket does not depend on the spectra. :class:`ALMSLike` adds it
-back, so its ``χ²`` and ``ln L`` equal :class:`picslike.PICSLike`'s on the
-same harmonic basis.
+The bracket does not depend on the spectra.
 ``N`` is the basis's effective noise (it includes ``S_fixed`` when the basis
 splits the multipole range).
 
-The estimate exists only when ``M`` is positive definite: at most as many
-modes as active pixels, and no mode removed by a mask or ``pixel_filter``.
+``â`` and ``N_h`` exist only when ``M`` is well conditioned: at most as many
+modes as active pixels, and no mode removed by a mask or ``pixel_filter``. The
+likelihood itself does not need them. With ``R = Λ^{1/2}``, the same number is
+
+    dᵀ C⁻¹ d + ln|C| = dᵀ N⁻¹ d − (R b)ᵀ (I + R M R)⁻¹ (R b)
+                       + ln|N| + ln|I + R M R|,
+
+which only needs ``M`` and ``b`` and holds for a singular ``M``. :class:`ALMSLike`
+evaluates and saves this form; ``â`` and ``N_h`` are derived from it when asked
+for, or when ``target`` needs them. Its ``χ²`` and ``ln L`` equal
+:class:`picslike.PICSLike`'s on the same harmonic basis.
 """
 
 from __future__ import annotations
@@ -32,6 +39,8 @@ from types import SimpleNamespace
 import healpy as hp
 import numpy as np
 from astropy.io import fits
+from scipy.linalg.lapack import dpocon
+from scipy.sparse import csr_matrix
 
 from cosmocore import cholesky_factor, cholesky_solve, mask_fingerprint
 from cosmocore.basis import (
@@ -54,8 +63,8 @@ class ALMSLike(BaseLikelihood):
 
     Takes the same arguments as :class:`picslike.PICSLike`; ``basis`` must
     select the harmonic method (the default here). After setup,
-    :meth:`get_alm` and :meth:`get_N_h` return the compressed data and their
-    noise covariance.
+    :meth:`get_alm` and :meth:`get_N_h` return the alm estimate and its noise
+    covariance, when the mask lets them exist.
 
     ``target`` turns it into the **marginal** likelihood of a subset of modes:
     every other mode is integrated out, which for a Gaussian means keeping the
@@ -66,15 +75,16 @@ class ALMSLike(BaseLikelihood):
     on their own scale, not PICSLike's. See :meth:`select_modes` for the
     selector forms and :meth:`get_mode_table` for what each mode is.
 
-    :meth:`save_data` writes ``â``, ``N_h``, the offsets and the mode table to
-    a FITS file. ``alm_data=<file>`` reads them back instead of building
+    :meth:`save_data` writes ``M``, ``b``, ``dᵀN⁻¹d``, ``ln|N|`` and the mode
+    table to a FITS file. ``alm_data=<file>`` reads them back instead of building
     them: no maps, mask, noise covariance or basis are needed, only the
     config's fields, spectra, beam and parameter grid. A ``pixel_filter`` or
     ``signal_operator`` is already inside the saved data, so neither can be
     given again.
     """
 
-    _DATA_VERSION = 1
+    _DATA_VERSION = 2
+    _MIN_RCOND = 1e-12  # below it, inverting M leaves too few digits in N_h
 
     def __init__(
         self,
@@ -109,47 +119,60 @@ class ALMSLike(BaseLikelihood):
             self._injected_mask = np.ones((npix, self.params.nfields))
 
     def _invalidate_data_cache(self) -> None:
+        self._info_cache = None
         self._alm_cache = None
         self._target_idx = None
         self._given_idx = None
         self._cond_cache = None
 
-    def _alm_data(self) -> tuple:
-        """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached."""
-        if getattr(self, "_alm_cache", None) is not None:
-            return self._alm_cache
+    def _info_data(self) -> tuple:
+        """Return ``(M, b1, b2, dᵀN⁻¹d, ln|N|)``, cached. Exists for any mask."""
+        if getattr(self, "_info_cache", None) is not None:
+            return self._info_cache
         if getattr(self, "_alm_file", None) is not None:
-            return self._read_alm_data()
+            return self._read_data()
         bm = self.basis_manager
-        if bm._V_Ninv_VT.shape[0] > self.maps1.shape[0]:
-            raise ValueError(
-                f"ALMSLike needs n_modes ({bm._V_Ninv_VT.shape[0]}) <= "
-                f"n_pix ({self.maps1.shape[0]}); lower lmax or widen the mask."
-            )
-        try:
-            M_chol = cholesky_factor(bm._V_Ninv_VT)
-        except np.linalg.LinAlgError as exc:
-            raise ValueError(
-                "V N^-1 V^T is not positive definite: the mask or pixel_filter "
-                "removes harmonic modes the basis keeps, so the alm estimate "
-                "does not exist. Lower lmax or use PICSLike."
-            ) from exc
-        N_h = cholesky_solve(M_chol, np.eye(M_chol[0].shape[0]))
-        log_det_M = 2.0 * float(np.sum(np.log(np.diag(M_chol[0]))))
-
         d1 = self.maps1
         d2 = self.maps2 if self.params.do_cross else d1
         b1 = bm._V_N_inv @ d1
         b2 = bm._V_N_inv @ d2 if self.params.do_cross else b1
+        d_Ninv_d = np.einsum("in,in->n", d1, cholesky_solve(bm._N_chol, d2))
+        self._info_cache = (bm._V_Ninv_VT, b1, b2, d_Ninv_d, float(bm._log_det_N))
+        return self._info_cache
+
+    def _alm_data(self) -> tuple:
+        """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached.
+
+        Raises ``ValueError`` when ``M`` cannot be inverted.
+        """
+        if getattr(self, "_alm_cache", None) is not None:
+            return self._alm_cache
+        M, b1, b2, d_Ninv_d, log_det_N = self._info_data()
+        why = (
+            "the alm estimate and N_h do not exist. Lower lmax or widen the mask; "
+            "the full likelihood (no target) does not need them."
+        )
+        if getattr(self, "_alm_file", None) is None and len(M) > len(self.maps1):
+            raise ValueError(
+                f"n_modes ({len(M)}) exceeds n_pix ({len(self.maps1)}): {why}"
+            )
+        try:
+            M_chol = cholesky_factor(M)
+            rcond = dpocon(M_chol[0], np.linalg.norm(M, 1), uplo="L")[0]
+        except np.linalg.LinAlgError:
+            rcond = 0.0
+        if rcond < self._MIN_RCOND:
+            raise ValueError(
+                f"V N^-1 V^T is not positive definite to working precision (1/cond = "
+                f"{rcond:.0e}), because the mask or pixel_filter removes harmonic "
+                f"modes the basis keeps: {why}"
+            )
+        N_h = cholesky_solve(M_chol, np.eye(len(M)))
+        log_det_M = 2.0 * float(np.sum(np.log(np.diag(M_chol[0]))))
         alm1 = cholesky_solve(M_chol, b1)
         alm2 = cholesky_solve(M_chol, b2) if self.params.do_cross else alm1
-
-        d_Ninv_d = np.einsum("in,in->n", d1, cholesky_solve(bm._N_chol, d2))
-        b_Nh_b = np.einsum("in,in->n", b1, alm2)
-        chi2_offset = d_Ninv_d - b_Nh_b
-        logdet_offset = bm._log_det_N + log_det_M
-
-        self._alm_cache = (alm1, alm2, N_h, chi2_offset, logdet_offset)
+        chi2_offset = d_Ninv_d - np.einsum("in,in->n", b1, alm2)
+        self._alm_cache = (alm1, alm2, N_h, chi2_offset, log_det_N + log_det_M)
         return self._alm_cache
 
     def _labels_and_spins(self) -> tuple[list[str], list[int]]:
@@ -157,20 +180,21 @@ class ALMSLike(BaseLikelihood):
         return [lab for f in fields for lab in f.labels], [f.spin for f in fields]
 
     def save_data(self, path) -> None:
-        """Write ``â``, ``N_h``, the offsets and the mode table to a FITS file.
+        """Write the compressed data and the mode table to a FITS file.
 
-        HDUs: ``ALM1`` (and ``ALM2`` when cross), ``N_H``, ``CHI2OFF`` (one
-        offset per simulation) and ``MODES`` (label, spin, ell, m per row); the
-        primary header holds ``logdet_offset``, the config identity and the alm
-        convention (see :mod:`cosmocore.basis.healpy_alm`). Read it back with
-        ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
+        HDUs: ``M`` (``V N⁻¹ Vᵀ``), ``B1`` (``V N⁻¹ d``; and ``B2`` when cross),
+        ``DND`` (``dᵀN⁻¹d``, one per simulation) and ``MODES`` (label, spin, ell,
+        m per row); the primary header holds ``ln|N|``, the config identity and
+        the alm convention (see :mod:`cosmocore.basis.healpy_alm`). They exist
+        for any mask; when ``M`` is invertible, ``N_h = M⁻¹`` and ``â = N_h B1``.
+        Read it back with ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
         """
-        alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
+        data = self._info_data()
         if self.rank == 0:
-            self._write_fits(path, alm1, alm2, N_h, chi2_offset, logdet_offset)
+            self._write_fits(path, *data)
         self.comm.Barrier()  # nobody reads the file before it is complete
 
-    def _write_fits(self, path, alm1, alm2, N_h, chi2_offset, logdet_offset) -> None:
+    def _write_fits(self, path, M, b1, b2, d_Ninv_d, log_det_N) -> None:
         labels, spins = self._labels_and_spins()
         if getattr(self, "_alm_file", None) is None:
             bm = self.basis_manager
@@ -185,8 +209,8 @@ class ALMSLike(BaseLikelihood):
         head["DOCROSS"] = bool(self.params.do_cross)
         head["LABELS"] = ",".join(labels)
         head["SPINS"] = ",".join(map(str, spins))
-        head["LOGDETOF"] = (logdet_offset, "ln|N| + ln|M|, spectrum independent")
-        head["SIGNALOP"] = (has_operator, "signal_operator is inside ALM1 and N_H")
+        head["LOGDETN"] = (log_det_N, "ln|N|, spectrum independent")
+        head["SIGNALOP"] = (has_operator, "signal_operator is inside B1 and M")
         head["LMIN"], head["LMAX"] = (
             (int(layout[0]), "basis lmin"),
             (int(layout[1]), "basis lmax"),
@@ -197,24 +221,27 @@ class ALMSLike(BaseLikelihood):
             head["MASKFP"] = (mask_fingerprint(self.mask).hex(), "active-pixel digest")
         head["COMMENT"] = "Rows are real alm: m=0, then cos and sin rows per |m|."
         head["COMMENT"] = "healpy: a_l0 = s r_l0, a_lm = s (r_cos - i r_sin)/sqrt(2),"
-        head["COMMENT"] = "s = +1 for spin 0, -1 for E and B. N_H is cov(ALM1) noise."
-        hdus = [fits.PrimaryHDU(header=head), fits.ImageHDU(alm1, name="ALM1")]
+        head["COMMENT"] = "s = +1 for spin 0, -1 for E and B."
+        head["COMMENT"] = "M = V N^-1 V^T, B1 = V N^-1 d, DND = d^T N^-1 d."
+        head["COMMENT"] = "If M is invertible: N_h = M^-1 is cov(noise) of a = N_h B1."
+        hdus = [fits.PrimaryHDU(header=head), fits.ImageHDU(b1, name="B1")]
         if self.params.do_cross:
-            hdus.append(fits.ImageHDU(alm2, name="ALM2"))
+            hdus.append(fits.ImageHDU(b2, name="B2"))
         hdus += [
-            fits.ImageHDU(N_h, name="N_H"),
-            fits.ImageHDU(np.asarray(chi2_offset), name="CHI2OFF"),
+            fits.ImageHDU(M, name="M"),
+            fits.ImageHDU(np.asarray(d_Ninv_d), name="DND"),
             fits.BinTableHDU(self.get_mode_table(), name="MODES"),
         ]
         fits.HDUList(hdus).writeto(path, overwrite=True)
 
-    def _read_alm_data(self) -> tuple:
+    def _read_data(self) -> tuple:
         """Load :meth:`save_data`'s file and check it fits the config."""
         with fits.open(self._alm_file, memmap=True) as hdul:
             head = hdul[0].header
             if head.get("CFVERS") != self._DATA_VERSION:
                 raise ValueError(
-                    f"Unsupported ALMSLike data version {head.get('CFVERS')}."
+                    f"Unsupported ALMSLike data version {head.get('CFVERS')}; "
+                    "write the file again with save_data."
                 )
             labels, spins = self._labels_and_spins()
             found = (
@@ -234,10 +261,10 @@ class ALMSLike(BaseLikelihood):
                 list(zip(modes["label"], modes["spin"], modes["ell"], modes["m"])),
                 dtype=self._mode_dtype(),
             )
-            alm1 = hdul["ALM1"].data.astype(np.float64)
-            if alm1.shape[1] != self.params.nsims:
+            b1 = hdul["B1"].data.astype(np.float64)
+            if b1.shape[1] != self.params.nsims:
                 raise ValueError(
-                    f"{self._alm_file} holds {alm1.shape[1]} simulations; the config "
+                    f"{self._alm_file} holds {b1.shape[1]} simulations; the config "
                     f"has nsims={self.params.nsims}."
                 )
             # Files written before the operator existed have no such key.
@@ -248,15 +275,14 @@ class ALMSLike(BaseLikelihood):
                 [int(x) for x in head["LMINSIG"].split(",")],
                 head["LMAXSIG"],
             )
-            alm2 = hdul["ALM2"].data.astype(np.float64) if head["DOCROSS"] else alm1
-            self._alm_cache = (
-                alm1,
-                alm2,
-                hdul["N_H"].data.astype(np.float64),
-                hdul["CHI2OFF"].data.astype(np.float64),
-                float(head["LOGDETOF"]),
+            self._info_cache = (
+                hdul["M"].data.astype(np.float64),
+                b1,
+                hdul["B2"].data.astype(np.float64) if head["DOCROSS"] else b1,
+                hdul["DND"].data.astype(np.float64),
+                float(head["LOGDETN"]),
             )
-        return self._alm_cache
+        return self._info_cache
 
     def _mode_dtype(self) -> list:
         width = max(len(lab) for lab in self._labels_and_spins()[0])
@@ -304,7 +330,7 @@ class ALMSLike(BaseLikelihood):
         ``labels`` (``"T"``, or ``"E"`` and ``"B"`` for a spin-2 field).
         """
         if getattr(self, "_alm_file", None) is not None:
-            self._alm_data()
+            self._info_data()
             return self._file_mode_table
         bm = self.basis_manager
         fields = self.collection.fields
@@ -369,10 +395,11 @@ class ALMSLike(BaseLikelihood):
         return idx
 
     def compute(self) -> None:
-        # Validate and build â on every rank first: a rank with no grid points
+        # Validate and compress on every rank first: a rank with no grid points
         # would otherwise skip the check and wait in compute()'s collectives.
-        self._alm_data()
+        self._info_data()
         if self._target is not None:
+            self._alm_data()  # marginals need â and N_h themselves
             self._target_idx = self.select_modes(self._target)
         if self._condition_on is not None:
             self._given_idx = self._select_given(self._target_idx)
@@ -425,31 +452,61 @@ class ALMSLike(BaseLikelihood):
         """Harmonic noise covariance ``N_h = (V N⁻¹ Vᵀ)⁻¹``."""
         return self._alm_data()[2]
 
+    def _sqrt_lambda(self, Lambda: np.ndarray) -> csr_matrix:
+        """Sparse symmetric root of ``Λ``, which only couples rows sharing ``(ℓ, m)``."""
+        if getattr(self, "_mode_groups", None) is None:
+            table = self.get_mode_table()
+            _, lm = np.unique(table[["ell", "m"]], return_inverse=True)
+            _, comp = np.unique(table["label"], return_inverse=True)
+            groups = np.full((lm.max() + 1, comp.max() + 1), -1)
+            groups[lm, comp] = np.arange(len(table))
+            i, j = np.broadcast_arrays(groups[:, :, None], groups[:, None, :])
+            self._mode_groups = (i, j, (i >= 0) & (j >= 0))
+        i, j, kept = self._mode_groups
+        w, U = np.linalg.eigh(np.where(kept, Lambda[i, j], 0.0))
+        if w.min() < -1e-12 * w.max():
+            # Same wording as a failed Cholesky: compute() marks the point invalid.
+            raise np.linalg.LinAlgError("dpotrf failed: Λ is not positive definite")
+        root = (U * np.sqrt(w.clip(0.0))[:, None, :]) @ U.transpose(0, 2, 1)
+        return csr_matrix((root[kept], (i[kept], j[kept])), shape=Lambda.shape)
+
     def _compute_likelihood_point(self, param_point: tuple) -> tuple:
-        """``χ²`` and ``ln L`` through ``â`` and ``Λ + N_h``: pixel scale, or marginal."""
-        alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
+        """``χ²`` and ``ln L``: on the pixel scale, or of the ``target`` modes."""
         C_ell = self._point_c_ell(param_point)
         if getattr(self, "_alm_file", None) is not None:
+            self._info_data()  # the file's layout defines the Λ builder
             Lambda = self._lambda_builder()._build_lambda_matrix(C_ell)
         else:
             Lambda = self.basis_manager._build_lambda_matrix(C_ell)
-        if self._target is not None:
-            if getattr(self, "_target_idx", None) is None:
-                self._target_idx = self.select_modes(self._target)
-            t = self._target_idx
-            chi2_offset = logdet_offset = 0.0
-            if self._condition_on is not None:
-                return self._conditional_point(Lambda, N_h, alm1, alm2, t)
-            # shortcut: builds the full Λ to slice it, fine until n_modes² hurts.
-            Lambda, N_h = Lambda[np.ix_(t, t)], N_h[np.ix_(t, t)]
-            alm1, alm2 = alm1[t], alm2[t]
-        C_chol = cholesky_factor(np.asfortranarray(Lambda + N_h), overwrite_a=True)
-        logdet = 2.0 * float(np.sum(np.log(np.diag(C_chol[0]))))
-        chi_squared = (
-            np.einsum("in,in->n", alm1, cholesky_solve(C_chol, alm2)) + chi2_offset
+        if self._target is None:
+            return self._full_point(Lambda)
+        alm1, alm2, N_h, _, _ = self._alm_data()
+        if getattr(self, "_target_idx", None) is None:
+            self._target_idx = self.select_modes(self._target)
+        t = self._target_idx
+        if self._condition_on is not None:
+            return self._conditional_point(Lambda, N_h, alm1, alm2, t)
+        # shortcut: builds the full Λ to slice it, fine until n_modes² hurts.
+        C_chol = cholesky_factor(
+            np.asfortranarray(Lambda[np.ix_(t, t)] + N_h[np.ix_(t, t)]),
+            overwrite_a=True,
         )
-        log_likelihood = -0.5 * (chi_squared + logdet + logdet_offset)
-        return chi_squared, log_likelihood
+        logdet = 2.0 * float(np.sum(np.log(np.diag(C_chol[0]))))
+        chi_squared = np.einsum("in,in->n", alm1[t], cholesky_solve(C_chol, alm2[t]))
+        return chi_squared, -0.5 * (chi_squared + logdet)
+
+    def _full_point(self, Lambda) -> tuple:
+        """``χ²`` and ``ln L`` from ``M`` and ``b``: no ``M⁻¹``, no ``Λ⁻¹``."""
+        M, b1, b2, d_Ninv_d, log_det_N = self._info_data()
+        R = self._sqrt_lambda(Lambda)
+        K = np.asfortranarray(R @ (R @ M).T)
+        K[np.diag_indices_from(K)] += 1.0
+        K_chol = cholesky_factor(K, overwrite_a=True)
+        y1 = R @ b1
+        y2 = R @ b2 if b2 is not b1 else y1
+        chi_squared = d_Ninv_d - np.einsum("in,in->n", y1, cholesky_solve(K_chol, y2))
+        logdet = log_det_N + 2.0 * float(np.sum(np.log(np.diag(K_chol[0]))))
+        return chi_squared, -0.5 * (chi_squared + logdet)
 
     def _conditional_point(self, Lambda, N_h, alm1, alm2, t) -> tuple:
         """``χ²`` and ``ln L`` of ``â_t | â_g`` through the Schur complement.
