@@ -98,11 +98,14 @@ noise or basis.
   `s = −1` for E and B (pinned against `hp.alm2map`). On a masked sky `N_h` in
   complex form needs both `⟨a a*⟩` and `⟨a a⟩`; the real `[Re, Im]` covariance
   is offered alongside as the lossless single-matrix form.
-- **The reader builds `Λ` from the mode table**, `Λ_ij = ±C_ℓ^{XY}` where rows
-  share `(ℓ, m)`: minus on T × (E, B) (the same `s`), and for symmetric spectra
-  `C_EB` also on the (B_i, E_j) block of two spin-2 fields, as the basis does.
-  Rebuilding the basis would need `N⁻¹`, the very cost being saved. Tests pin
-  this `Λ` equal to the basis's with and without EB, for T+QU and for QU+QU.
+- **The reader reuses the basis's `Λ` builder.** The header records the
+  basis layout (`LMIN`, `LMAX`, `LMINSIG`, `LMAXSIG`), from which the reader
+  rebuilds a `HarmonicBasisBuilder` with no pointings and no noise: `Λ(θ)`
+  needs only the mode layout, while rebuilding the full basis would need
+  `N⁻¹`, the very cost being saved. A first version rewrote the `Λ` assembly
+  from the mode table and missed the basis's symmetric-EB mirror between two
+  spin-2 fields; sharing the builder removes that copy. A test pins the
+  reader's `Λ` equal to the basis's, with and without EB.
 
 Spectra, beam and grid still come from the config: the file is data, not
 theory. Multipoles outside the basis range stay frozen in `N_h` at the

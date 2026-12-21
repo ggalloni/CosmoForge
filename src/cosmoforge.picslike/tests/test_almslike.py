@@ -272,16 +272,27 @@ def _load(cfg, path, **kwargs):
 
 
 @pytest.mark.parametrize("eb", [False, True])
-def test_lambda_from_mode_table_matches_basis(tqu_cfg, eb):
-    like = _setup(ALMSLike, tqu_cfg)
+def test_lambda_from_saved_layout_matches_basis(tqu_cfg, tmp_path, eb):
+    full = _setup(ALMSLike, tqu_cfg)
+    full.save_data(tmp_path / "alm.fits")
+    loaded = _load(tqu_cfg, tmp_path / "alm.fits")
+    loaded._alm_data()
     if eb:
-        _with_eb(like)
-    for point in like.parameter_grid.grid_points:
-        c_ell = like._point_c_ell(point)
+        _with_eb(full)
+    for point in full.parameter_grid.grid_points:
+        c_ell = full._point_c_ell(point)
         np.testing.assert_array_equal(
-            like._lambda_from_table(c_ell),
-            like.basis_manager._build_lambda_matrix(c_ell),
+            loaded._lambda_builder()._build_lambda_matrix(c_ell),
+            full.basis_manager._build_lambda_matrix(c_ell),
         )
+
+
+def test_saved_data_refuse_a_different_nsims(tqu_cfg, tmp_path):
+    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.fits")
+    with pytest.raises(ValueError, match="nsims"):
+        _load(
+            dict(tqu_cfg, nsims=tqu_cfg["nsims"] + 1), tmp_path / "alm.fits"
+        )._alm_data()
 
 
 @pytest.mark.parametrize("do_cross", [False, True])
@@ -351,41 +362,6 @@ def test_saved_temperature_only_data(config_resolver, tqu_cfg, tmp_path):
             full._compute_likelihood_point(point),
             rtol=1e-12,
         )
-
-
-@pytest.mark.parametrize("directional", [False, True])
-def test_lambda_from_mode_table_two_spin2_fields(directional):
-    """Two QU fields (the SO + LiteBIRD layout): every E/B pair, cross included."""
-    from types import SimpleNamespace
-
-    from cosmocore.basis import HarmonicBasis
-    from cosmocore.spectrum_key import SpectrumKey, SpectrumKind
-
-    rng = np.random.default_rng(43)
-    theta = tuple(rng.uniform(0.1, np.pi - 0.1, 8) for _ in range(2))
-    phi = tuple(rng.uniform(0, 2 * np.pi, 8) for _ in range(2))
-    bm = HarmonicBasis(np.eye(32) * 0.01, theta, phi, 6, spins=[2, 2])
-    bm.setup()
-
-    like = object.__new__(ALMSLike)
-    like.basis_manager, like._alm_file, like._lambda_rows = bm, None, None
-    like.collection = SimpleNamespace(
-        fields=[
-            SimpleNamespace(spin=2, labels=["E1", "B1"]),
-            SimpleNamespace(spin=2, labels=["E2", "B2"]),
-        ]
-    )
-    spins, K = (2, 2), SpectrumKind
-    kinds = [((0, 0), K.GG), ((0, 0), K.CC), ((0, 0), K.GC), ((1, 1), K.GG)]
-    kinds += [((1, 1), K.CC), ((1, 1), K.GC), ((0, 1), K.GG), ((0, 1), K.CC)]
-    kinds += [((0, 1), K.GC)] + ([((0, 1), K.CG)] if directional else [])
-    c_ell = {
-        SpectrumKey(i, j, kind, spins=spins): rng.uniform(0.5, 2.0, bm.lmax_signal + 1)
-        for (i, j), kind in kinds
-    }
-    np.testing.assert_array_equal(
-        like._lambda_from_table(c_ell), bm._build_lambda_matrix(c_ell)
-    )
 
 
 def test_healpy_accessors_round_trip(tqu_cfg):

@@ -19,6 +19,7 @@ the pair ``⟨a a*⟩``, ``⟨a a⟩``; both are needed unless the noise is isot
 
 from __future__ import annotations
 
+import healpy as hp
 import numpy as np
 
 from .harmonic_basis import ell_mode_index
@@ -34,7 +35,10 @@ def mode_table(labels, spins, lmins, lmax: int) -> np.ndarray:
     follow :func:`ell_mode_index` within each field and the ``[E | B]`` halves
     of a spin-2 block. ``m < 0`` marks the sine row of ``|m|``.
     """
-    width = max(len(lab) for field in labels for lab in field)
+    flat = [lab for field in labels for lab in field]
+    if len(set(flat)) != len(flat):
+        raise ValueError(f"Field labels must be unique; got {flat}.")
+    width = max(len(lab) for lab in flat)
     dtype = [("label", f"U{width}"), ("spin", int), ("ell", int), ("m", int)]
     blocks = []
     for field, spin, lmin in zip(labels, spins, lmins):
@@ -129,14 +133,26 @@ def real_alm_to_healpy(alm: np.ndarray, table: np.ndarray) -> dict[str, np.ndarr
 def healpy_to_real_alm(alms: dict[str, np.ndarray], table: np.ndarray) -> np.ndarray:
     """Inverse of :func:`real_alm_to_healpy`: healpy ``a_ℓm`` per label to real rows.
 
-    Coefficients the table does not list are ignored.
+    Each array's ``lmax`` is read from its length, so it may exceed the
+    table's; coefficients the table does not list are ignored.
     """
     lay = _layout(table)
     first = np.asarray(next(iter(alms.values())))
     out = np.empty((len(table),) + first.shape[:-1])
-    for i in range(len(table)):
-        a = np.asarray(alms[lay["labels"][lay["label_idx"][i]]])[..., lay["hp_idx"][i]]
-        out[i] = (a.imag if lay["is_im"][i] else a.real) / lay["weight"][i]
+    for k, label in enumerate(lay["labels"]):
+        a = np.asarray(alms[label])
+        lmax = hp.Alm.getlmax(a.shape[-1])
+        if lmax < lay["lmax"][k]:
+            raise ValueError(
+                f"{label} a_lm stop at lmax={lmax}; the table needs {lay['lmax'][k]}."
+            )
+        rows = np.flatnonzero(lay["label_idx"] == k)
+        ell, m = table["ell"][rows], np.abs(table["m"][rows])
+        values = a[..., hp.Alm.getidx(lmax, ell, m)]
+        values = np.where(lay["is_im"][rows], values.imag, values.real)
+        out[rows] = np.moveaxis(values, -1, 0) / lay["weight"][rows].reshape(
+            -1, *[1] * (out.ndim - 1)
+        )
     return out
 
 
@@ -162,6 +178,12 @@ def healpy_cov_to_real(cov_h: np.ndarray, table: np.ndarray) -> np.ndarray:
     return cov_h[np.ix_(r, r)] / (w[:, None] * w[None, :])
 
 
+def _complex_positions(lay: dict) -> tuple[np.ndarray, int]:
+    """Row of each table row in ``[Re a | Im a]`` over all coefficients (``2 n_c``)."""
+    n_c = len(lay["complex_layout"])
+    return lay["coeff"] + n_c * lay["is_im"], n_c
+
+
 def real_cov_to_healpy_complex(
     cov: np.ndarray, table: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -172,10 +194,13 @@ def real_cov_to_healpy_complex(
     isotropic noise; with a mask both are needed.
     """
     lay = _layout(table)
-    A = np.zeros((len(lay["complex_layout"]), len(table)), dtype=complex)
-    rows = np.arange(len(table))
-    A[lay["coeff"], rows] = np.where(lay["is_im"], 1j, 1.0) * lay["weight"]
-    return A @ cov @ A.conj().T, A @ cov @ A.T, lay["complex_layout"]
+    p, n = _complex_positions(lay)
+    w = lay["weight"]
+    Z = np.zeros((2 * n, 2 * n))
+    Z[np.ix_(p, p)] = w[:, None] * cov * w[None, :]
+    X, Y, XY, YX = Z[:n, :n], Z[n:, n:], Z[:n, n:], Z[n:, :n]
+    # a = x + iy: C = <xx> + <yy> + i(<yx> - <xy>), P = <xx> - <yy> + i(<yx> + <xy>)
+    return X + Y + 1j * (YX - XY), X - Y + 1j * (YX + XY), lay["complex_layout"]
 
 
 def healpy_complex_cov_to_real(
@@ -183,17 +208,15 @@ def healpy_complex_cov_to_real(
 ) -> np.ndarray:
     """Inverse of :func:`real_cov_to_healpy_complex`."""
     lay = _layout(table)
-    c = lay["coeff"]
-    Cs, Ps = C[np.ix_(c, c)], P[np.ix_(c, c)]
-    # a = x + iy: <xu> = Re(C+P)/2, <yv> = Re(C-P)/2, <yu> = Im(C+P)/2, <xv> = Im(P-C)/2
-    im_i, im_j = lay["is_im"][:, None], lay["is_im"][None, :]
-    parts = (
-        np.where(
-            im_i,
-            np.where(im_j, (Cs - Ps).real, (Cs + Ps).imag),
-            np.where(im_j, (Ps - Cs).imag, (Cs + Ps).real),
+    p, _ = _complex_positions(lay)
+    Z = (
+        np.block(
+            [
+                [(C + P).real, (P - C).imag],
+                [(C + P).imag, (C - P).real],
+            ]
         )
         / 2.0
     )
     w = lay["weight"]
-    return parts / (w[:, None] * w[None, :])
+    return Z[np.ix_(p, p)] / (w[:, None] * w[None, :])

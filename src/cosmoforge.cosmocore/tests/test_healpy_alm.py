@@ -70,3 +70,23 @@ def test_covariances_follow_the_alm_conversion(tqu):
     assert not np.any((layout["m"] == 0) & (layout["part"] == "im"))
     np.testing.assert_allclose(cov_h, F @ cov @ F.T, atol=1e-10)
     np.testing.assert_allclose(healpy_cov_to_real(cov_h, table), cov, atol=1e-10)
+
+
+def test_healpy_input_with_a_larger_lmax(tqu):
+    _, _, table, rng = tqu
+    r = rng.standard_normal(len(table))
+    alms = real_alm_to_healpy(r, table)
+    padded = {}
+    for label, a in alms.items():
+        big = np.zeros(hp.Alm.getsize(3 * NSIDE - 1), dtype=complex)
+        ell, m = hp.Alm.getlm(LMAX)
+        big[hp.Alm.getidx(3 * NSIDE - 1, ell, m)] = a
+        padded[label] = big
+    np.testing.assert_allclose(healpy_to_real_alm(padded, table), r, atol=1e-14)
+    with pytest.raises(ValueError, match="lmax"):
+        healpy_to_real_alm({k: v[: hp.Alm.getsize(3)] for k, v in alms.items()}, table)
+
+
+def test_mode_table_refuses_repeated_labels():
+    with pytest.raises(ValueError, match="unique"):
+        mode_table([["T"], ["T"]], [0, 0], [0, 0], 4)

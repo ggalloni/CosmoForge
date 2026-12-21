@@ -26,6 +26,9 @@ modes as active pixels, and no mode removed by a mask or ``pixel_filter``.
 
 from __future__ import annotations
 
+from itertools import accumulate
+from types import SimpleNamespace
+
 import healpy as hp
 import numpy as np
 from astropy.io import fits
@@ -37,7 +40,7 @@ from cosmocore.basis import (
     real_cov_to_healpy,
     real_cov_to_healpy_complex,
 )
-from cosmocore.spectrum_key import Slot
+from cosmocore.basis.harmonic_basis import HarmonicBasisBuilder
 
 from .base import BaseLikelihood
 
@@ -101,7 +104,6 @@ class ALMSLike(BaseLikelihood):
         self._target_idx = None
         self._given_idx = None
         self._cond_cache = None
-        self._lambda_rows = None
 
     def _alm_data(self) -> tuple:
         """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached."""
@@ -155,9 +157,17 @@ class ALMSLike(BaseLikelihood):
         ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
         """
         alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
-        if self.rank != 0:
-            return
+        if self.rank == 0:
+            self._write_fits(path, alm1, alm2, N_h, chi2_offset, logdet_offset)
+        self.comm.Barrier()  # nobody reads the file before it is complete
+
+    def _write_fits(self, path, alm1, alm2, N_h, chi2_offset, logdet_offset) -> None:
         labels, spins = self._labels_and_spins()
+        if getattr(self, "_alm_file", None) is None:
+            bm = self.basis_manager
+            layout = (bm._lmin_smw, bm._lmax_smw, bm._lmin_signal, bm.lmax_signal)
+        else:
+            layout = self._file_layout
         head = fits.Header()
         head["CFVERS"] = (self._DATA_VERSION, "ALMSLike data format version")
         head["NSIDE"] = self.params.nside
@@ -165,6 +175,12 @@ class ALMSLike(BaseLikelihood):
         head["LABELS"] = ",".join(labels)
         head["SPINS"] = ",".join(map(str, spins))
         head["LOGDETOF"] = (logdet_offset, "ln|N| + ln|M|, spectrum independent")
+        head["LMIN"], head["LMAX"] = (
+            (int(layout[0]), "basis lmin"),
+            (int(layout[1]), "basis lmax"),
+        )
+        head["LMINSIG"] = (",".join(str(int(x)) for x in layout[2]), "lmin per field")
+        head["LMAXSIG"] = (int(layout[3]), "lmax of the signal model")
         if getattr(self, "_alm_file", None) is None:
             head["MASKFP"] = (mask_fingerprint(self.mask).hex(), "active-pixel digest")
         head["COMMENT"] = "Rows are real alm: m=0, then cos and sin rows per |m|."
@@ -207,6 +223,17 @@ class ALMSLike(BaseLikelihood):
                 dtype=self._mode_dtype(),
             )
             alm1 = hdul["ALM1"].data.astype(np.float64)
+            if alm1.shape[1] != self.params.nsims:
+                raise ValueError(
+                    f"{self._alm_file} holds {alm1.shape[1]} simulations; the config "
+                    f"has nsims={self.params.nsims}."
+                )
+            self._file_layout = (
+                head["LMIN"],
+                head["LMAX"],
+                [int(x) for x in head["LMINSIG"].split(",")],
+                head["LMAXSIG"],
+            )
             alm2 = hdul["ALM2"].data.astype(np.float64) if head["DOCROSS"] else alm1
             self._alm_cache = (
                 alm1,
@@ -221,62 +248,40 @@ class ALMSLike(BaseLikelihood):
         width = max(len(lab) for lab in self._labels_and_spins()[0])
         return [("label", f"U{width}"), ("spin", int), ("ell", int), ("m", int)]
 
-    def _lambda_from_table(self, C_ell_dict: dict) -> np.ndarray:
-        """``Λ`` from the mode table: ``C_ℓ^{XY}`` wherever rows share ``(ℓ, m)``."""
-        table = self.get_mode_table()
-        labels, spins = self._labels_and_spins()
-        if getattr(self, "_lambda_rows", None) is None:
-            slot_of = {lab: i for i, lab in enumerate(labels)}
-            slot = np.array([slot_of[lab] for lab in table["label"]])
-            rows = {}
-            for a in range(len(labels)):
-                for b in range(len(labels)):
-                    ra, rb = np.flatnonzero(slot == a), np.flatnonzero(slot == b)
-                    where = {
-                        (e, m): j for j, e, m in zip(rb, table["ell"][rb], table["m"][rb])
-                    }
-                    pairs = [
-                        (i, where[e, m])
-                        for i, e, m in zip(ra, table["ell"][ra], table["m"][ra])
-                        if (e, m) in where
-                    ]
-                    rows[a, b] = np.array(pairs, dtype=int).reshape(-1, 2)
-            self._lambda_rows = rows
-        offsets = np.cumsum([0] + [2 if s == 2 else 1 for s in spins])
-        Lambda = np.zeros((len(table), len(table)))
-        ell_max = table["ell"].max()
-        directional = {
-            (k.comp_i, k.comp_j)
-            for k in C_ell_dict
-            if hasattr(k, "kind") and k.kind.slots == (Slot.C, Slot.G)
-        }
-        fills = []
-        for key, C_ell in C_ell_dict.items():
-            if not hasattr(key, "kind"):
-                fills.append((offsets[key[0]], offsets[key[1]], 1.0, C_ell))
-                continue
-            ci, cj = key.comp_i, key.comp_j
-            si, sj = key.kind.slots
-            if ci == cj and (si, sj) == (Slot.C, Slot.G):
-                continue  # the basis reads only GC for an auto pair
-            # V's sign convention makes the T x (E, B) blocks -C_ell.
-            sign = -1.0 if spins[ci] != spins[cj] else 1.0
-            fills.append(
-                (offsets[ci] + (si is Slot.C), offsets[cj] + (sj is Slot.C), sign, C_ell)
-            )
-            if ci != cj and (si, sj) == (Slot.G, Slot.C) and (ci, cj) not in directional:
-                # Symmetric spectra: (B_i, E_j) carries GC too, as in the basis.
-                fills.append((offsets[ci] + 1, offsets[cj], sign, C_ell))
-        for a, b, sign, C_ell in fills:
-            if len(C_ell) <= ell_max:
-                raise ValueError(
-                    f"Spectra stop at ell={len(C_ell) - 1}; the data need {ell_max}."
+    def _lambda_builder(self):
+        """The basis's ``Λ`` builder, rebuilt from the file's layout (no V, no N)."""
+        if getattr(self, "_file_builder", None) is None:
+            lmin, lmax, lsig, lmax_signal = self._file_layout
+            spins = self._labels_and_spins()[1]
+            # Same mode counts as ComputationBasis._init_mode_counts.
+            per = [
+                (2 if s == 2 else 1) * ((lmax + 1) ** 2 - max(lmin, ls) ** 2)
+                for s, ls in zip(spins, lsig)
+            ]
+            base = (lmax + 1) ** 2 - max(lmin, lsig[0]) ** 2
+            self._file_builder = HarmonicBasisBuilder(
+                SimpleNamespace(
+                    _theta_tuple=None,
+                    _phi_tuple=None,
+                    _spins=spins,
+                    n_components=len(spins),
+                    lmax=lmax,
+                    lmax_signal=lmax_signal,
+                    _lmin_smw=lmin,
+                    _lmax_smw=lmax,
+                    _lmin_signal=lsig,
+                    _n_modes_base=base,
+                    _n_modes_per_component=base,
+                    _n_modes_per_component_list=per,
+                    n_modes=base,
+                    n_modes_total=sum(per),
+                    _mode_offsets=list(accumulate(per, initial=0)),
+                    _pix_offsets=None,
+                    n_pix=None,
+                    _beam=None,
                 )
-            ij = self._lambda_rows[a, b]
-            values = sign * np.asarray(C_ell)[table["ell"][ij[:, 0]]]
-            Lambda[ij[:, 0], ij[:, 1]] = values
-            Lambda[ij[:, 1], ij[:, 0]] = values
-        return Lambda
+            )
+        return self._file_builder
 
     def get_mode_table(self) -> np.ndarray:
         """One record per row of ``â``: its config ``label``, ``spin``, ``ell``, ``m``.
@@ -410,7 +415,7 @@ class ALMSLike(BaseLikelihood):
         alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
         C_ell = self._point_c_ell(param_point)
         if getattr(self, "_alm_file", None) is not None:
-            Lambda = self._lambda_from_table(C_ell)
+            Lambda = self._lambda_builder()._build_lambda_matrix(C_ell)
         else:
             Lambda = self.basis_manager._build_lambda_matrix(C_ell)
         if self._target is not None:
