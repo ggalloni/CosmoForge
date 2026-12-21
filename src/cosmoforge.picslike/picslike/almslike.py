@@ -191,7 +191,16 @@ class ALMSLike(BaseLikelihood):
         self._alm_data()
         if self._target is not None:
             self._target_idx = self.select_modes(self._target)
+        if self._condition_on is not None:
+            self._given_idx = self._select_given(self._target_idx)
         super().compute()
+
+    def _select_given(self, t: np.ndarray) -> np.ndarray:
+        """Modes of ``condition_on``, refused when they overlap the target ``t``."""
+        g = self.select_modes(self._condition_on)
+        if np.intersect1d(t, g).size:
+            raise ValueError("target and condition_on select common modes.")
+        return g
 
     def get_alm(self) -> np.ndarray:
         """GLS harmonic estimate ``â = N_h V N⁻¹ d``, shape (n_modes, n_sims)."""
@@ -230,10 +239,7 @@ class ALMSLike(BaseLikelihood):
         is cached and reused while the grid leaves those blocks unchanged.
         """
         if getattr(self, "_given_idx", None) is None:
-            g = self.select_modes(self._condition_on)
-            if np.intersect1d(t, g).size:
-                raise ValueError("target and condition_on select common modes.")
-            self._given_idx = g
+            self._given_idx = self._select_given(t)
         g = self._given_idx
         L_gg, L_tg = Lambda[np.ix_(g, g)], Lambda[np.ix_(t, g)]
         cache = getattr(self, "_cond_cache", None)

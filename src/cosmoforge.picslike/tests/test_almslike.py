@@ -254,3 +254,8 @@ def test_conditional_refuses(tqu_cfg, kwargs, match):
     with pytest.raises(ValueError, match=match):
         like = _setup(ALMSLike, tqu_cfg, **kwargs)
         like._compute_likelihood_point(next(iter(like.parameter_grid.grid_points)))
+
+
+def test_run_refuses_overlapping_conditioning_before_scanning(tqu_cfg):
+    with pytest.raises(ValueError, match="common"):
+        ALMSLike(tqu_cfg, target="B", condition_on=["E", "B"]).run()
