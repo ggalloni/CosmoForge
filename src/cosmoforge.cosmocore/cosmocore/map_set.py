@@ -4,7 +4,7 @@ from enum import Enum
 
 
 class MapSet(Enum):
-    """One of the two inputs of a cross-spectrum (ADR-0022).
+    """One of the two inputs of a cross-spectrum.
 
     ONE selects the map set given as ``maps1`` / ``noise_cov1``, with total
     covariance ``C₁ = S + N₁``; TWO selects ``maps2`` / ``noise_cov2``. The

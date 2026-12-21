@@ -1008,14 +1008,6 @@ class Fisher(Core, MPISharedMemoryMixin):
                 )
         return F[slices[label_i], slices[label_j]]
 
-    # --- QML accessors (ADR-0022) -------------------------------------------
-    #
-    # Analysis coordinates are the data as the estimator weights them,
-    # z = Q d, with Q = C⁻¹ (traditional), C_c⁻¹ Uᵀ (pixel basis) or V C⁻¹
-    # (harmonic basis). In them y_b = z₁ᵀ E_b z₂ with E_b = ½ P_b, and
-    # Cov(z) = K is the projected inverse. All four compute on every rank (the
-    # basis layer may communicate) and return on rank 0 only.
-
     def _require_run(self) -> None:
         if self.spectra_list is None:
             raise RuntimeError("Run the Fisher (run() or compute()) before this call.")
@@ -1077,10 +1069,14 @@ class Fisher(Core, MPISharedMemoryMixin):
 
         Analysis coordinates are the data as the estimator sees them,
         ``z = Q d``: restricted by ``pixel_filter``, projected onto the basis
-        and weighted by the inverse covariance (ADR-0022). A vector maps to
-        ``Q x``, a matrix to ``Q X Qᵀ``. Use it to bring a systematic's
-        pattern ``t`` or covariance ``ΔC`` to where :meth:`get_qml_kernel`
-        and :meth:`get_model_covariance` live.
+        and weighted by the inverse covariance, i.e. ``Q = C⁻¹`` (no basis),
+        ``C_c⁻¹ Uᵀ`` (pixel basis) or ``V C⁻¹`` (harmonic basis). A vector
+        maps to ``Q x``, a matrix to ``Q X Qᵀ``. Use it to bring a
+        systematic's pattern ``t`` or covariance ``ΔC`` to where
+        :meth:`get_qml_kernel` and :meth:`get_model_covariance` live.
+
+        Like the other QML accessors, call it on every MPI rank (the basis
+        layer may communicate); only rank 0 gets the result.
 
         Parameters
         ----------
@@ -1120,7 +1116,7 @@ class Fisher(Core, MPISharedMemoryMixin):
         ``C⁻¹`` on the traditional path, ``C_c⁻¹`` on the pixel basis and
         ``V C⁻¹ Vᵀ`` on the harmonic basis, with ``2 tr(E_b K E_b' K) = F_bb'``.
         Add ``to_analysis_space(ΔC)`` to get the covariance under a
-        systematic (ADR-0022). ``None`` on worker ranks.
+        systematic. ``None`` on worker ranks.
         """
         self._require_run()
         K = np.array(self._model_covariance(map_set))
@@ -1130,7 +1126,7 @@ class Fisher(Core, MPISharedMemoryMixin):
         """Binned derivative ``P_b = ∂C/∂C_b`` in analysis coordinates.
 
         Carries the beam factor ``b²_ℓ`` and bandpower shape weight ``w_ℓ``
-        exactly as the Fisher matrix does (ADR-0019, ADR-0022). Built on
+        exactly as the Fisher matrix does. Built on
         demand, dense, one bin at a time.
 
         Parameters
@@ -1164,8 +1160,8 @@ class Fisher(Core, MPISharedMemoryMixin):
         The raw bandpower is ``y_b = z₁ᵀ E_b z₂`` with ``z = Q d``
         (:meth:`to_analysis_space`), so for a systematic with pattern ``t``
         and covariance ``ΔC`` the bandpower bias is
-        ``F⁻¹ [t̃ᵀ E_b t̃ + tr(E_b ΔK)]`` with ``t̃ = Q t``, ``ΔK = Q ΔC Qᵀ``
-        (ADR-0022). ``None`` on worker ranks.
+        ``F⁻¹ [t̃ᵀ E_b t̃ + tr(E_b ΔK)]`` with ``t̃ = Q t``, ``ΔK = Q ΔC Qᵀ``.
+        ``None`` on worker ranks.
         """
         P_b = self.get_derivative(spectrum, b)
         return None if P_b is None else 0.5 * P_b
