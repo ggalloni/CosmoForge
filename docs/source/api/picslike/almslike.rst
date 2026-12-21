@@ -28,6 +28,20 @@ Otherwise ``ALMSLike`` raises ``ValueError`` (ADR-0021).
    like.run()
    alm, N_h = like.get_alm(), like.get_N_h()
 
+Marginal likelihoods
+--------------------
+
+``target`` keeps a subset of modes and integrates the rest out exactly:
+
+.. code-block:: python
+
+   like = ALMSLike(params="config.yaml", target="B")                  # B only
+   like = ALMSLike(params="config.yaml", target={"labels": ["E", "B"], "ell": (2, 12)})
+
+Labels are the config's ``labels``; ``get_mode_table()`` lists the label,
+``ell`` and ``m`` of every mode. Only multipoles the basis keeps can be
+selected. Marginal values are on their own scale, not PICSLike's.
+
 .. autoclass:: ALMSLike
    :no-index:
    :members:
