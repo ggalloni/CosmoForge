@@ -79,3 +79,34 @@ numbers, so a grid that moves `Λ_gg` (tensor EE when r varies, or EB ≠ 0
 coupling the sets) stays exact and only loses the speed-up. Tests pin
 `ln L_marginal(g) + ln L_conditional(t | g) = ln L_joint` for label, ℓ-range and
 arbitrary-index partitions, auto and cross, with and without EB.
+
+## Update (2026-12-21): saved compressed data
+
+`ALMSLike.save_data(path)` writes `â`, `N_h`, the offsets and the mode table to
+a FITS file, and `ALMSLike(alm_data=path)` reads them back without maps, mask,
+noise or basis.
+
+- **FITS, not npz or npy.** The files are meant to be read outside CosmoForge
+  too: FITS is language-neutral, keeps everything in one file (HDUs `ALM1`,
+  `ALM2`, `N_H`, `CHI2OFF`, `MODES`; identity and convention in the primary
+  header) and memory-maps, so a reader can take one block of a large `N_h`.
+  A single `.npy` would need pickle; a folder of them is a zipless npz.
+- **The basis's real alm are stored as they are**, with the convention written
+  in the header, rather than converted to healpy's complex `a_ℓm`. Conversions
+  live in `cosmocore.basis` (`real_alm_to_healpy` and inverses), next to `V`,
+  whose convention they encode: `a_ℓm = s (r_cos − i r_sin)/√2`, `a_ℓ0 = s r_ℓ0`,
+  `s = −1` for E and B (pinned against `hp.alm2map`). On a masked sky `N_h` in
+  complex form needs both `⟨a a*⟩` and `⟨a a⟩`; the real `[Re, Im]` covariance
+  is offered alongside as the lossless single-matrix form.
+- **The reader reuses the basis's `Λ` builder.** The header records the
+  basis layout (`LMIN`, `LMAX`, `LMINSIG`, `LMAXSIG`), from which the reader
+  rebuilds a `HarmonicBasisBuilder` with no pointings and no noise: `Λ(θ)`
+  needs only the mode layout, while rebuilding the full basis would need
+  `N⁻¹`, the very cost being saved. A first version rewrote the `Λ` assembly
+  from the mode table and missed the basis's symmetric-EB mirror between two
+  spin-2 fields; sharing the builder removes that copy. A test pins the
+  reader's `Λ` equal to the basis's, with and without EB.
+
+Spectra, beam and grid still come from the config: the file is data, not
+theory. Multipoles outside the basis range stay frozen in `N_h` at the
+writer's fiducial.

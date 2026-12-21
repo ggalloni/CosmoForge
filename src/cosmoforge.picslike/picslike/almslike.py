@@ -26,10 +26,21 @@ modes as active pixels, and no mode removed by a mask or ``pixel_filter``.
 
 from __future__ import annotations
 
-import numpy as np
+from itertools import accumulate
+from types import SimpleNamespace
 
-from cosmocore import cholesky_factor, cholesky_solve
-from cosmocore.basis import ell_mode_index
+import healpy as hp
+import numpy as np
+from astropy.io import fits
+
+from cosmocore import cholesky_factor, cholesky_solve, mask_fingerprint
+from cosmocore.basis import (
+    mode_table,
+    real_alm_to_healpy,
+    real_cov_to_healpy,
+    real_cov_to_healpy_complex,
+)
+from cosmocore.basis.harmonic_basis import HarmonicBasisBuilder
 
 from .base import BaseLikelihood
 
@@ -54,10 +65,24 @@ class ALMSLike(BaseLikelihood):
     ``ln L(t, g) = ln L_marginal(g) + ln L_conditional(t | g)``. Values are then
     on their own scale, not PICSLike's. See :meth:`select_modes` for the
     selector forms and :meth:`get_mode_table` for what each mode is.
+
+    :meth:`save_data` writes ``â``, ``N_h``, the offsets and the mode table to
+    a FITS file. ``alm_data=<file>`` reads them back instead of building
+    them: no maps, mask, noise covariance or basis are needed, only the
+    config's fields, spectra, beam and parameter grid.
     """
 
+    _DATA_VERSION = 1
+
     def __init__(
-        self, params=None, basis=None, *args, target=None, condition_on=None, **kwargs
+        self,
+        params=None,
+        basis=None,
+        *args,
+        target=None,
+        condition_on=None,
+        alm_data=None,
+        **kwargs,
     ) -> None:
         if basis is None:
             basis = "harmonic"
@@ -68,6 +93,11 @@ class ALMSLike(BaseLikelihood):
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
+        self._alm_file = alm_data
+        if alm_data is not None and self._injected_mask is None:
+            # The fields need a mask, but nothing read from the file depends on it.
+            npix = hp.nside2npix(self.params.nside)
+            self._injected_mask = np.ones((npix, self.params.nfields))
 
     def _invalidate_data_cache(self) -> None:
         self._alm_cache = None
@@ -79,6 +109,8 @@ class ALMSLike(BaseLikelihood):
         """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached."""
         if getattr(self, "_alm_cache", None) is not None:
             return self._alm_cache
+        if getattr(self, "_alm_file", None) is not None:
+            return self._read_alm_data()
         bm = self.basis_manager
         if bm._V_Ninv_VT.shape[0] > self.maps1.shape[0]:
             raise ValueError(
@@ -111,26 +143,163 @@ class ALMSLike(BaseLikelihood):
         self._alm_cache = (alm1, alm2, N_h, chi2_offset, logdet_offset)
         return self._alm_cache
 
+    def _labels_and_spins(self) -> tuple[list[str], list[int]]:
+        fields = self.collection.fields
+        return [lab for f in fields for lab in f.labels], [f.spin for f in fields]
+
+    def save_data(self, path) -> None:
+        """Write ``â``, ``N_h``, the offsets and the mode table to a FITS file.
+
+        HDUs: ``ALM1`` (and ``ALM2`` when cross), ``N_H``, ``CHI2OFF`` (one
+        offset per simulation) and ``MODES`` (label, spin, ell, m per row); the
+        primary header holds ``logdet_offset``, the config identity and the alm
+        convention (see :mod:`cosmocore.basis.healpy_alm`). Read it back with
+        ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
+        """
+        alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
+        if self.rank == 0:
+            self._write_fits(path, alm1, alm2, N_h, chi2_offset, logdet_offset)
+        self.comm.Barrier()  # nobody reads the file before it is complete
+
+    def _write_fits(self, path, alm1, alm2, N_h, chi2_offset, logdet_offset) -> None:
+        labels, spins = self._labels_and_spins()
+        if getattr(self, "_alm_file", None) is None:
+            bm = self.basis_manager
+            layout = (bm._lmin_smw, bm._lmax_smw, bm._lmin_signal, bm.lmax_signal)
+        else:
+            layout = self._file_layout
+        head = fits.Header()
+        head["CFVERS"] = (self._DATA_VERSION, "ALMSLike data format version")
+        head["NSIDE"] = self.params.nside
+        head["DOCROSS"] = bool(self.params.do_cross)
+        head["LABELS"] = ",".join(labels)
+        head["SPINS"] = ",".join(map(str, spins))
+        head["LOGDETOF"] = (logdet_offset, "ln|N| + ln|M|, spectrum independent")
+        head["LMIN"], head["LMAX"] = (
+            (int(layout[0]), "basis lmin"),
+            (int(layout[1]), "basis lmax"),
+        )
+        head["LMINSIG"] = (",".join(str(int(x)) for x in layout[2]), "lmin per field")
+        head["LMAXSIG"] = (int(layout[3]), "lmax of the signal model")
+        if getattr(self, "_alm_file", None) is None:
+            head["MASKFP"] = (mask_fingerprint(self.mask).hex(), "active-pixel digest")
+        head["COMMENT"] = "Rows are real alm: m=0, then cos and sin rows per |m|."
+        head["COMMENT"] = "healpy: a_l0 = s r_l0, a_lm = s (r_cos - i r_sin)/sqrt(2),"
+        head["COMMENT"] = "s = +1 for spin 0, -1 for E and B. N_H is cov(ALM1) noise."
+        hdus = [fits.PrimaryHDU(header=head), fits.ImageHDU(alm1, name="ALM1")]
+        if self.params.do_cross:
+            hdus.append(fits.ImageHDU(alm2, name="ALM2"))
+        hdus += [
+            fits.ImageHDU(N_h, name="N_H"),
+            fits.ImageHDU(np.asarray(chi2_offset), name="CHI2OFF"),
+            fits.BinTableHDU(self.get_mode_table(), name="MODES"),
+        ]
+        fits.HDUList(hdus).writeto(path, overwrite=True)
+
+    def _read_alm_data(self) -> tuple:
+        """Load :meth:`save_data`'s file and check it fits the config."""
+        with fits.open(self._alm_file, memmap=True) as hdul:
+            head = hdul[0].header
+            if head.get("CFVERS") != self._DATA_VERSION:
+                raise ValueError(
+                    f"Unsupported ALMSLike data version {head.get('CFVERS')}."
+                )
+            labels, spins = self._labels_and_spins()
+            found = (
+                head["LABELS"].split(","),
+                [int(x) for x in head["SPINS"].split(",")],
+                head["NSIDE"],
+            )
+            if found != (labels, spins, self.params.nside):
+                raise ValueError(
+                    f"{self._alm_file} holds labels, spins, nside {found}; the "
+                    f"config has {(labels, spins, self.params.nside)}."
+                )
+            if bool(self.params.do_cross) != head["DOCROSS"]:
+                raise ValueError(f"do_cross does not match {self._alm_file}.")
+            modes = hdul["MODES"].data
+            self._file_mode_table = np.array(
+                list(zip(modes["label"], modes["spin"], modes["ell"], modes["m"])),
+                dtype=self._mode_dtype(),
+            )
+            alm1 = hdul["ALM1"].data.astype(np.float64)
+            if alm1.shape[1] != self.params.nsims:
+                raise ValueError(
+                    f"{self._alm_file} holds {alm1.shape[1]} simulations; the config "
+                    f"has nsims={self.params.nsims}."
+                )
+            self._file_layout = (
+                head["LMIN"],
+                head["LMAX"],
+                [int(x) for x in head["LMINSIG"].split(",")],
+                head["LMAXSIG"],
+            )
+            alm2 = hdul["ALM2"].data.astype(np.float64) if head["DOCROSS"] else alm1
+            self._alm_cache = (
+                alm1,
+                alm2,
+                hdul["N_H"].data.astype(np.float64),
+                hdul["CHI2OFF"].data.astype(np.float64),
+                float(head["LOGDETOF"]),
+            )
+        return self._alm_cache
+
+    def _mode_dtype(self) -> list:
+        width = max(len(lab) for lab in self._labels_and_spins()[0])
+        return [("label", f"U{width}"), ("spin", int), ("ell", int), ("m", int)]
+
+    def _lambda_builder(self):
+        """The basis's ``Λ`` builder, rebuilt from the file's layout (no V, no N)."""
+        if getattr(self, "_file_builder", None) is None:
+            lmin, lmax, lsig, lmax_signal = self._file_layout
+            spins = self._labels_and_spins()[1]
+            # Same mode counts as ComputationBasis._init_mode_counts.
+            per = [
+                (2 if s == 2 else 1) * ((lmax + 1) ** 2 - max(lmin, ls) ** 2)
+                for s, ls in zip(spins, lsig)
+            ]
+            base = (lmax + 1) ** 2 - max(lmin, lsig[0]) ** 2
+            self._file_builder = HarmonicBasisBuilder(
+                SimpleNamespace(
+                    _theta_tuple=None,
+                    _phi_tuple=None,
+                    _spins=spins,
+                    n_components=len(spins),
+                    lmax=lmax,
+                    lmax_signal=lmax_signal,
+                    _lmin_smw=lmin,
+                    _lmax_smw=lmax,
+                    _lmin_signal=lsig,
+                    _n_modes_base=base,
+                    _n_modes_per_component=base,
+                    _n_modes_per_component_list=per,
+                    n_modes=base,
+                    n_modes_total=sum(per),
+                    _mode_offsets=list(accumulate(per, initial=0)),
+                    _pix_offsets=None,
+                    n_pix=None,
+                    _beam=None,
+                )
+            )
+        return self._file_builder
+
     def get_mode_table(self) -> np.ndarray:
-        """One record per row of ``â``: its config ``label``, ``ell`` and ``m``.
+        """One record per row of ``â``: its config ``label``, ``spin``, ``ell``, ``m``.
 
         ``m < 0`` marks the sine row of ``|m|``. Labels are the config's
         ``labels`` (``"T"``, or ``"E"`` and ``"B"`` for a spin-2 field).
         """
+        if getattr(self, "_alm_file", None) is not None:
+            self._alm_data()
+            return self._file_mode_table
         bm = self.basis_manager
-        width = max(len(lab) for f in self.collection.fields for lab in f.labels)
-        table = np.zeros(
-            bm._mode_offsets[-1], dtype=[("label", f"U{width}"), ("ell", int), ("m", int)]
+        fields = self.collection.fields
+        return mode_table(
+            [f.labels for f in fields],
+            [f.spin for f in fields],
+            [max(bm._lmin_smw, bm._lmin_signal[i]) for i in range(len(fields))],
+            bm._lmax_smw,
         )
-        for i, field in enumerate(self.collection.fields):
-            lmin = max(bm._lmin_smw, bm._lmin_signal[i])
-            n_base = (bm._lmax_smw + 1) ** 2 - lmin**2
-            for half, label in enumerate(field.labels):
-                start = bm._mode_offsets[i] + half * n_base
-                for ell, rows in ell_mode_index(lmin, bm._lmax_smw).items():
-                    ms = [0] + [s * m for m in range(1, ell + 1) for s in (1, -1)]
-                    table[start + np.asarray(rows)] = [(label, ell, m) for m in ms]
-        return table
 
     def select_modes(self, selector) -> np.ndarray:
         """Row indices of ``â`` picked by ``selector``.
@@ -195,6 +364,22 @@ class ALMSLike(BaseLikelihood):
             self._given_idx = self._select_given(self._target_idx)
         super().compute()
 
+    def run(self):
+        """Run the analysis; with ``alm_data`` only the theory side is set up."""
+        if self._alm_file is None:
+            return super().run()
+        self.setup_parameter_grid()
+        if self.rank == 0:
+            self.setup_fields()
+            self.setup_cls(lmax=self.lmax_signal)
+            self.setup_beams(lmax=self.lmax_signal)
+        if self.size > 1:
+            root = self.rank == 0  # workers have no collection yet
+            self.params = self.comm.bcast(self.params if root else None, root=0)
+            self.collection = self.comm.bcast(self.collection if root else None, root=0)
+        self.compute()  # every rank reads the file itself
+        self.comm.Barrier()
+
     def _select_given(self, t: np.ndarray) -> np.ndarray:
         """Modes of ``condition_on``, refused when they overlap the target ``t``."""
         g = self.select_modes(self._condition_on)
@@ -206,6 +391,22 @@ class ALMSLike(BaseLikelihood):
         """GLS harmonic estimate ``â = N_h V N⁻¹ d``, shape (n_modes, n_sims)."""
         return self._alm_data()[0]
 
+    def get_healpy_alm(self) -> dict[str, np.ndarray]:
+        """``â`` as healpy complex ``a_ℓm`` per label (see :func:`real_alm_to_healpy`)."""
+        return real_alm_to_healpy(self.get_alm(), self.get_mode_table())
+
+    def get_healpy_N_h(self, complex_pair: bool = False) -> tuple:
+        """``N_h`` in healpy's convention.
+
+        By default ``(cov, layout)``: the real covariance of ``[Re a_ℓm, Im a_ℓm]``
+        (:func:`real_cov_to_healpy`). With ``complex_pair=True``,
+        ``(⟨a a*⟩, ⟨a a⟩, layout)`` (:func:`real_cov_to_healpy_complex`).
+        """
+        table = self.get_mode_table()
+        if complex_pair:
+            return real_cov_to_healpy_complex(self.get_N_h(), table)
+        return real_cov_to_healpy(self.get_N_h(), table)
+
     def get_N_h(self) -> np.ndarray:
         """Harmonic noise covariance ``N_h = (V N⁻¹ Vᵀ)⁻¹``."""
         return self._alm_data()[2]
@@ -213,7 +414,11 @@ class ALMSLike(BaseLikelihood):
     def _compute_likelihood_point(self, param_point: tuple) -> tuple:
         """``χ²`` and ``ln L`` through ``â`` and ``Λ + N_h``: pixel scale, or marginal."""
         alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
-        Lambda = self.basis_manager._build_lambda_matrix(self._point_c_ell(param_point))
+        C_ell = self._point_c_ell(param_point)
+        if getattr(self, "_alm_file", None) is not None:
+            Lambda = self._lambda_builder()._build_lambda_matrix(C_ell)
+        else:
+            Lambda = self.basis_manager._build_lambda_matrix(C_ell)
         if self._target is not None:
             if getattr(self, "_target_idx", None) is None:
                 self._target_idx = self.select_modes(self._target)

@@ -334,6 +334,10 @@ alm, N_h = like.get_alm(), like.get_N_h()
 
 # Marginal over a subset of modes, named by the config's labels
 b_only = ALMSLike(params="config.yaml", target={"labels": "B", "ell": (2, 12)})
+
+# Compress once, then rerun any grid from the saved â and N_h
+like.save_data("alm.fits")
+again = ALMSLike(params="config.yaml", alm_data="alm.fits", target="B")
 ```
 
 ### ParameterGrid Class
