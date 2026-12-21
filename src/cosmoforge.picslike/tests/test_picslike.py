@@ -780,9 +780,7 @@ class TestNonPositiveDefinitePoint:
         assert picslike.get_chi_squared()[idx] == np.inf
         assert np.isfinite(np.delete(log_like, idx)).all()
         assert picslike.likelihood_result.likelihood_values[idx] == 0
-        assert picslike.get_best_fit() != picslike.parameter_grid.get_parameter_dict(
-            bad
-        )
+        assert picslike.get_best_fit() != picslike.parameter_grid.get_parameter_dict(bad)
 
     def test_all_points_bad_raises(self, fast_config_path):
         picslike = self._setup(fast_config_path, lambda point: True)
