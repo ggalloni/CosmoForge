@@ -23,6 +23,8 @@ foreground bandpowers F_b; they are judged by calibration over sims (PIT/coverag
   hl_gauss   HL on C_hat vs A C + F, covariance with Gaussian random foregrounds
   hl_fixed   option (a): same HL, covariance with the foreground map held fixed
   hl_sub     option (b): HL on C_hat - F (+ offset), same fixed-foreground covariance
+  hl_clean   HL on the spectra of the foreground-subtracted maps d - f: no foreground
+             and no CMB x foreground cross term; the bandpower twin of pixel_f
   fsky_ncx2  f_sky-rescaled noncentral chi^2 per ell (p=1 noncentral Wishart)
   fsky_cx2   f_sky-rescaled central chi^2 per ell with C + F (Wishart baseline)
   cum_ncx2   noncentral chi^2 per QML bandpower y_b matched to its exact cut-sky
@@ -467,6 +469,8 @@ def main():
     ll["hl_fixed"] = hl_loglike(tot, AC + F_b + N_b, fid_tot, cov_an)
     off = 3 * np.sqrt(np.diag(q["cov_cross"]))
     ll["hl_sub"] = hl_loglike(tot - F_b + off, AC + N_b + off, C_ell + N_b + off, cov_an)
+    tot_clean = q["y"](d - m["f"][:, None]) @ q["Finv"].T
+    ll["hl_clean"] = hl_loglike(tot_clean, AC + N_b, C_ell + N_b, q["cov_g"])
 
     nu = m["fsky"] * (2 * ells + 1)
     with np.errstate(divide="ignore", invalid="ignore"):
