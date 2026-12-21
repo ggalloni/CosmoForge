@@ -292,3 +292,92 @@ def test_pixel_direct_format_table_lists_all_stages():
     assert "[pixel_direct]" in table
     for stage in ("covariance_setup", "basis_setup", "fisher_run", "spectra_run"):
         assert stage in table
+
+
+# -- Filters -----------------------------------------------------------------
+
+
+def _harmonic(**kw):
+    return predict_qube_budget(
+        BudgetConfig(n_pix=1000, n_modes=500, lmax_signal=64, **kw)
+    )
+
+
+def _pixel_direct(**kw):
+    return predict_pixel_direct_budget(
+        PixelDirectBudgetConfig(n_pix=1000, n_bins=6, n_params=18, **kw)
+    )
+
+
+@pytest.mark.parametrize("predict", [_harmonic, _pixel_direct])
+def test_filter_factors_are_held_in_every_stage(predict):
+    """Issue #98: U of a graded filter and Q_removed of a projector are retained."""
+    projector = predict(working_dim=800, filter_kind="projector")
+    graded = predict(working_dim=800, filter_kind="graded")
+    with_q = predict(working_dim=800, filter_kind="projector", carries_q_removed=True)
+
+    for p, g, q in zip(projector.stages, graded.stages, with_q.stages, strict=True):
+        assert p.persistent["W (filter basis, held all run)"] == 1000 * 800 * 8
+        assert g.persistent_bytes - p.persistent_bytes == 1000 * 800 * 8
+        assert q.persistent_bytes - p.persistent_bytes == 1000 * 200 * 8
+
+
+@pytest.mark.parametrize("predict", [_harmonic, _pixel_direct])
+def test_full_rank_filter_still_counts_w(predict):
+    unfiltered = predict()
+    assert predict(working_dim=1000).stages == unfiltered.stages
+
+    for rank in (None, 1000):
+        full_rank = predict(working_dim=rank, filter_kind="graded")
+        for stage in full_rank.stages:
+            assert stage.persistent["W (filter basis, held all run)"] == 1000 * 1000 * 8
+        assert "filter=graded" in full_rank.format_table()
+    assert "filter=" not in unfiltered.format_table()
+
+
+@pytest.mark.parametrize("predict", [_harmonic, _pixel_direct])
+def test_rank_below_n_pix_alone_is_a_projector(predict):
+    alone = predict(working_dim=800)
+    assert alone.stages == predict(working_dim=800, filter_kind="projector").stages
+
+
+@pytest.mark.parametrize("predict", [_harmonic, _pixel_direct])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"working_dim": 1001},
+        {"filter_kind": "banded"},
+        {"carries_q_removed": True},
+        {"working_dim": 800, "filter_kind": "graded", "carries_q_removed": True},
+    ],
+)
+def test_invalid_filter_rejected(predict, kwargs):
+    with pytest.raises(ValueError):
+        predict(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "filter_kwargs, measured_mib",
+    [
+        ({"filter_kind": "projector", "carries_q_removed": True}, 2501.0 - 376.3),
+        ({"filter_kind": "graded"}, 2611.4 - 376.2),
+    ],
+)
+def test_filtered_fisher_peak_matches_measured_run(filter_kwargs, measured_mib):
+    """T, nside=64, fsky=0.1, cached, pixel-direct (2026-12-21).
+
+    ``benchmark_memory_scaling.py --nsides 64 --fields T --method pixel
+    --filter {projector,graded}`` on a 4-core Linux container: the
+    fisher.compute.derivative_cache peak RSS above the pre-filter baseline.
+    Same tolerance as the unfiltered cells.
+    """
+    cfg = PixelDirectBudgetConfig(
+        n_pix=4900,
+        n_bins=6,
+        n_params=6,
+        cache_derivatives=True,
+        working_dim=3920,
+        **filter_kwargs,
+    )
+    peak = predict_pixel_direct_budget(cfg).stage("fisher_run").peak_bytes
+    assert peak / 1024**2 == pytest.approx(measured_mib, rel=0.10)

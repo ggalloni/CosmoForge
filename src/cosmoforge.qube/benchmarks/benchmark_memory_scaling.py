@@ -41,8 +41,11 @@ FIELD_DEFS = {
     "TQU": ([0, 2], ["T", "E", "B"], ["T", "Q", "U"]),
 }
 
+import numpy as np
+
 from cosmocore import Bins
 from cosmocore.benchmarks import MemMonitor, StageProfiler, measure
+from cosmocore.filters import Filter
 from qube import Fisher, Spectra
 
 DEFAULT_FSKY = 0.10
@@ -96,11 +99,49 @@ def _parse_args():
             "Spectra cannot reuse them so it recomputes from scratch."
         ),
     )
+    p.add_argument(
+        "--filter",
+        choices=("projector", "graded"),
+        default=None,
+        help="Analyse the maps through a synthetic pixel filter of this kind.",
+    )
+    p.add_argument(
+        "--filter-rank-fraction",
+        type=float,
+        default=0.8,
+        help="Rank of --filter as a fraction of n_pix.",
+    )
     p.add_argument("--suffix", type=str, default="")
     return p.parse_args()
 
 
-def _profile_cell(config_file, bins, poll_interval, method, cache_derivatives):
+def _make_filter(kind, n_pix, rank_fraction):
+    """Synthetic filter with random orthonormal factors, not a physical one."""
+    rank = int(round(rank_fraction * n_pix))
+    rng = np.random.default_rng(0)
+    if kind == "projector":
+        return Filter.from_deprojection(rng.standard_normal((n_pix, n_pix - rank)))
+    W, U = (
+        np.ascontiguousarray(np.linalg.qr(rng.standard_normal((n_pix, rank)))[0])
+        for _ in range(2)
+    )
+    return Filter(
+        W=W,
+        U=U,
+        sigma=np.linspace(1.0, 0.5, rank),
+        rank=rank,
+        is_projector=False,
+        range_epsilon=None,
+        range_rank=rank,
+        Q_removed=None,
+        fingerprint=None,
+        n_pixels=n_pix,
+    )
+
+
+def _profile_cell(
+    config_file, bins, poll_interval, method, cache_derivatives, make_filter
+):
     """Run Fisher.run() and Spectra.run() under a polled MemMonitor.
 
     Returns (timings, mem_samples_dicts, peak_overall_mb).
@@ -110,9 +151,14 @@ def _profile_cell(config_file, bins, poll_interval, method, cache_derivatives):
 
     with MemMonitor(interval_s=poll_interval) as mon:
         baseline_mb = mon.current_rss_mb
+        # After the baseline, so the factors count towards every stage's peak;
+        # the reset drops the transients of building them.
+        pixel_filter = make_filter()
+        mon.reset()
 
         fisher = Fisher(
             config_file,
+            pixel_filter=pixel_filter,
             basis={"method": method},
             cache_derivatives=cache_derivatives,
         )
@@ -138,7 +184,12 @@ def _profile_cell(config_file, bins, poll_interval, method, cache_derivatives):
         timings["n_modes"] = dim
         timings["n_pix"] = sum(fisher.collection.n_active)
 
-        spectra = Spectra(config_file, fisher=fisher, basis={"method": method})
+        spectra = Spectra(
+            config_file,
+            fisher=fisher,
+            basis={"method": method},
+            pixel_filter=pixel_filter,
+        )
         spectra._profiler = StageProfiler(
             mon, samples, snapshot_targets=[spectra], inventory_min_mb=1.0
         )
@@ -232,6 +283,10 @@ def main():
                         args.poll_interval,
                         method=args.method,
                         cache_derivatives=not args.no_cache_derivatives,
+                        make_filter=lambda n=len(cov): (
+                            args.filter
+                            and _make_filter(args.filter, n, args.filter_rank_fraction)
+                        ),
                     )
                     print(f"  baseline RSS:    {baseline_mb:>10.1f} MB")
                     print(f"  peak RSS:        {peak_mb:>10.1f} MB")
@@ -250,6 +305,8 @@ def main():
                         "delta_ell": delta_ell,
                         "method": args.method,
                         "cache_derivatives": not args.no_cache_derivatives,
+                        "filter": args.filter,
+                        "filter_rank_fraction": args.filter and args.filter_rank_fraction,
                         "spins": spins,
                         "field_label": field_label,
                         "baseline_rss_mb": baseline_mb,
@@ -267,6 +324,8 @@ def main():
         out_name += f"_lmax{args.lmax}"
     if args.no_cache_derivatives:
         out_name += "_nocache"
+    if args.filter:
+        out_name += f"_{args.filter}"
     if args.suffix:
         out_name += f"_{args.suffix}"
     extra_md = {
