@@ -737,3 +737,67 @@ def test_compression_kwarg_removed(fast_config_path):
     # The 1.1.0 deprecated alias for basis= was removed in 1.3.0 (ADR-0018).
     with pytest.raises(TypeError, match="compression"):
         PICSLike(params=fast_config_path, compression={"method": "harmonic"})
+
+
+class TestNonPositiveDefinitePoint:
+    """A grid point whose covariance fails Cholesky is marked invalid (issue #104)."""
+
+    @staticmethod
+    def _setup(fast_config_path, fail):
+        picslike = PICSLike(params=fast_config_path)
+        picslike.setup_parameter_grid()
+        picslike.setup_fields()
+        picslike.setup_geometry()
+        picslike.setup_covariance_matrices()
+        picslike.setup_cls()
+        picslike.setup_beams()
+        picslike.setup_maps()
+        original = picslike._compute_likelihood_point
+
+        def patched(point):
+            if fail(point):
+                raise ValueError("dpotrf failed with info=259")
+            return original(point)
+
+        picslike._compute_likelihood_point = patched
+        return picslike
+
+    def test_bad_point_kept_as_invalid(self, fast_config_path):
+        bad = None
+
+        def fail(point):
+            nonlocal bad
+            bad = bad or point
+            return point == bad
+
+        picslike = self._setup(fast_config_path, fail)
+        with pytest.warns(RuntimeWarning, match="not positive definite"):
+            picslike.compute()
+
+        idx = picslike.parameter_grid.get_parameter_index(bad)
+        log_like = picslike.get_log_likelihood()
+        assert log_like[idx] == -np.inf
+        assert picslike.get_chi_squared()[idx] == np.inf
+        assert np.isfinite(np.delete(log_like, idx)).all()
+        assert picslike.likelihood_result.likelihood_values[idx] == 0
+        assert picslike.get_best_fit() != picslike.parameter_grid.get_parameter_dict(
+            bad
+        )
+
+    def test_all_points_bad_raises(self, fast_config_path):
+        picslike = self._setup(fast_config_path, lambda point: True)
+        with (
+            pytest.warns(RuntimeWarning),
+            pytest.raises(ValueError, match="any grid point"),
+        ):
+            picslike.compute()
+
+    def test_other_errors_propagate(self, fast_config_path):
+        picslike = self._setup(fast_config_path, lambda point: False)
+
+        def boom(point):
+            raise ValueError("unrelated")
+
+        picslike._compute_likelihood_point = boom
+        with pytest.raises(ValueError, match="unrelated"):
+            picslike.compute()

@@ -17,6 +17,13 @@ Unreleased
 
 **Fixed:**
 
+* ``PICSLike.compute()`` no longer loses the whole grid when the total
+  covariance at one parameter point is not positive definite (e.g. a negative
+  theory ``C_ell`` at ``r < 0``). That point now gets ``ln L = -inf`` and
+  ``chi2 = +inf``, a ``RuntimeWarning`` names it, and every other point is
+  kept. If no point is valid, ``compute()`` raises ``ValueError``. On a
+  harmonic basis a point fails as soon as any ``C_ell < 0``, even where
+  ``S + N`` would still be positive definite.
 * ``Fisher.run()`` and ``Spectra.run()`` on two or more spin-2 components
   (e.g. ``spins: [2, 2]``) under the default ``SymmetryMode.SYMMETRIC`` no
   longer raise ``IndexError``. SYMMETRIC folds each spin-2 cross-pair ``CG``
