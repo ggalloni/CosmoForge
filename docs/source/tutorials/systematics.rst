@@ -11,8 +11,8 @@ and every term of it maps onto an input you already have: the filter ``F`` is
 ``pixel_filter=``, a fixed pattern ``t`` with a flat prior on its amplitude is
 ``Filter.from_deprojection(T)``, a random additive systematic ``u`` goes into
 ``noise_cov``, an isotropic operator on the signal is a spectrum transform, an
-anisotropic one is ``signal_operator=`` (below). The model, the conditions under which QML stays unbiased and optimal, and what lies
-outside it are recorded in ADR-0022 under ``docs/adr/``.
+anisotropic one is ``signal_operator=`` (below). The model, the conditions under
+which QML stays unbiased and optimal, and what lies outside it are recorded in ADR-0022 under ``docs/adr/``.
 
 What the library gives you instead of a bias tool is the estimator itself, so
 that the impact of *your* systematic is a few lines of numpy. This page shows

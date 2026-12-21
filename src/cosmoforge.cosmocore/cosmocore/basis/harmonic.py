@@ -141,8 +141,8 @@ class HarmonicBasis(ComputationBasis):
                 # works, so the Fisher would be silently approximate.
                 raise NotImplementedError(
                     "m-block compression (compress=True) is not available under "
-                    "a pixel filter: the filter destroys the azimuthal symmetry "
-                    "the |m|-block approximation relies on"
+                    "a pixel filter or signal operator: it destroys the "
+                    "azimuthal symmetry the |m|-block approximation relies on"
                 )
 
     @property

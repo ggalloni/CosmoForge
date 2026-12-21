@@ -358,7 +358,6 @@ class Spectra(Core, MPISharedMemoryMixin):
                     "derivatives cannot be rebuilt; drop the request or build "
                     "the Fisher with this filter."
                 )
-            self.pixel_filter = fisher.pixel_filter
             # And for the signal operator (ADR-0023).
             if self.signal_operator is not None and (
                 fisher.signal_operator is None
@@ -369,7 +368,6 @@ class Spectra(Core, MPISharedMemoryMixin):
                     "was computed with a different operator (or none). Drop the "
                     "request or build the Fisher with this operator."
                 )
-            self.signal_operator = fisher.signal_operator
             self.noise_prefiltered = fisher.noise_prefiltered
             self.fisher_instance = fisher
             # Reuse already computed components from Fisher
@@ -448,6 +446,8 @@ class Spectra(Core, MPISharedMemoryMixin):
             "bins",
             "beam_smoothing",
             "basis_manager",
+            "pixel_filter",
+            "signal_operator",
         ]
         for attr in attrs:
             val = getattr(self.fisher_instance, attr, None)

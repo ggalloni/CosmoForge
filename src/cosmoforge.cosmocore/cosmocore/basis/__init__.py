@@ -34,6 +34,7 @@ import warnings
 
 import numpy as np
 
+from ..signal_operator import SignalMap
 from .base import BasisPrepared, ComputationBasis
 from .harmonic import HarmonicBasis
 from .harmonic_basis import ell_mode_index, harmonic_operator
@@ -60,7 +61,9 @@ def _problem_dimensions(
 
     Under a filter the first element is the filter's rank, not the pointing
     count: the dense stages that the cost model weighs (the Cholesky of N and
-    the per-bin ``C⁻¹ dC`` products) all run in the restricted space.
+    the per-bin ``C⁻¹ dC`` products) all run in the restricted space. Under a
+    signal operator it stays the pointing count, because a wide operator makes
+    pixel-direct build ``S`` and every ``dC`` on all the source pixels.
     """
     if isinstance(theta, np.ndarray):
         thetas = (theta,)
@@ -72,7 +75,7 @@ def _problem_dimensions(
         spins = [0] * n_components
 
     n_pix = sum(2 * len(t) if spins[i] == 2 else len(t) for i, t in enumerate(thetas))
-    if pixel_filter is not None:
+    if pixel_filter is not None and not isinstance(pixel_filter, SignalMap):
         n_pix = pixel_filter.rank
 
     effective_lmax = lmax if lmax is not None else lmax_signal

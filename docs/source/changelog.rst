@@ -105,6 +105,10 @@ Unreleased
 
 **Fixed:**
 
+* ``Spectra(pixel_filter=...)`` without ``fisher=`` under MPI, with the filter
+  passed on rank 0 only: the other ranks now get it from the internal Fisher.
+  They used to run without the filter.
+
 * ``PICSLike.compute()`` no longer loses the whole grid when the total
   covariance at one parameter point is not positive definite (e.g. a negative
   theory ``C_ell`` at ``r < 0``). That point now gets ``ln L = -inf`` and

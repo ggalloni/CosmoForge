@@ -49,7 +49,7 @@ from .in_out import (
 )
 from .settings import InputParams
 from .signal_kernels import compute_pointings, do_derivative_step, signal_matrix
-from .signal_operator import full_sky_collection, signal_map, source_nside
+from .signal_operator import full_sky_source, signal_map
 
 
 def _build_fixed_spectra(
@@ -316,10 +316,11 @@ class Core(ABC):
         self._injected_fiducial_cls = fiducial_cls
         self._injected_beam = beam
         self.pixel_filter = pixel_filter
+        # Copied: Spectra(fisher=) reads it again after the Fisher was computed.
         self.signal_operator = (
             None
             if signal_operator is None
-            else np.asarray(signal_operator, dtype=np.float64)
+            else np.asarray_chkfinite(signal_operator, dtype=float).copy()
         )
         self.maps_prefiltered = bool(maps_prefiltered)
         self.noise_prefiltered = bool(noise_prefiltered)
@@ -908,24 +909,18 @@ class Core(ABC):
         if beam is not None and len(beam) > expected_beam_len:
             beam = beam[:expected_beam_len]
 
-        if self.signal_operator is not None:
-            if compress:
-                raise NotImplementedError(
-                    "m-block compression (compress=True) is not available with a "
-                    "signal_operator: it breaks the azimuthal symmetry the "
-                    "|m|-block approximation relies on"
-                )
-            if epsilon is not None or mode_fraction is not None:
-                raise NotImplementedError(
-                    "pixel compression (epsilon, mode_fraction) is not available "
-                    "with a signal_operator; use basis='harmonic', which is exact"
-                )
+        if self.signal_operator is not None and (
+            epsilon is not None or mode_fraction is not None
+        ):
+            raise NotImplementedError(
+                "pixel compression (epsilon, mode_fraction) is not available "
+                "with a signal_operator; use basis='harmonic', which is exact"
+            )
 
         # Pass theta/phi as tuples (ComputationBasis handles normalization).
         # They are the pixels the signal is evaluated on, which a wide
         # signal_operator moves to the full sky.
         source, theta_arr, phi_arr = self._signal_source()
-        signal_side = self._signal_side
 
         # Extract spin information from field collection
         spins = None
@@ -960,7 +955,7 @@ class Core(ABC):
         from .basis import _auto_pick_method, _problem_dimensions
 
         n_pix, n_modes = _problem_dimensions(
-            theta_arr, spins, basis_lmax, lmax_b, signal_side
+            theta_arr, spins, basis_lmax, lmax_b, self._signal_side
         )
         n_bins = (
             self.bins.nbins
@@ -1041,11 +1036,7 @@ class Core(ABC):
                     # noise_cov1: under a filter that buffer is (r, r) while
                     # the kernel fills (n, n) by field offsets and would write
                     # past the end of a truncated view.
-                    S_fixed = signal_matrix(
-                        source,
-                        basis_lmax,
-                        pixel_filter=signal_side,
-                    )
+                    S_fixed = self._signal_matrix(basis_lmax)
                 finally:
                     # Restore original (smoothed) spectra; do NOT re-apply
                     # the beam — the saved copy was already smoothed.
@@ -1079,7 +1070,7 @@ class Core(ABC):
             delta_m=delta_m,
             fields=source,
             n_bins=n_bins,
-            pixel_filter=signal_side,
+            pixel_filter=self._signal_side,
         )
 
         # Build harmonic operator and precompute SMW components
@@ -1106,32 +1097,37 @@ class Core(ABC):
 
     @property
     def _signal_side(self):
-        """What the signal goes through: filter, signal operator, or both.
+        """What the signal goes through, passed as ``pixel_filter`` at its seams.
 
-        The object every signal seam (``S``, ``V``, the binned derivative) takes
-        as ``pixel_filter``. Noise and data go through ``pixel_filter`` alone.
+        Noise and data go through ``pixel_filter`` alone.
         """
-        A, f = self.signal_operator, self.pixel_filter
-        if A is None:
-            return f
-        cache = getattr(self, "_signal_side_cache", None)
-        if cache is None or cache[0] is not A or cache[1] is not f:
-            cache = self._signal_side_cache = (A, f, signal_map(A, f))
-        return cache[2]
+        if self.signal_operator is None:
+            return self.pixel_filter
+        return signal_map(self.signal_operator, self.pixel_filter)
 
     def _signal_source(self) -> tuple:
         """``(collection, theta, phi)`` of the pixels the signal is evaluated on."""
-        collection = getattr(self, "collection", None)
-        if self.signal_operator is not None:
-            nside = source_nside(
-                self.signal_operator,
-                collection.total_active_pixels,
-                sum(field.n_components for field in collection.fields),
-                self.params.nside,
-            )
-            if nside is not None:
-                return full_sky_collection(collection, nside, self.params.ordering)
-        return collection, getattr(self, "theta", None), getattr(self, "phi", None)
+        A = self.signal_operator
+        if A is not None:
+            n_active = self.collection.total_active_pixels
+            if A.ndim != 2 or len(A) != n_active:
+                raise ValueError(
+                    f"signal_operator has shape {A.shape}, expected {n_active} rows, "
+                    "one per active pixel"
+                )
+            if A.shape[1] != n_active:
+                return full_sky_source(A, self.collection, self.params)
+        return (
+            getattr(self, "collection", None),
+            getattr(self, "theta", None),
+            getattr(self, "phi", None),
+        )
+
+    def _signal_matrix(self, lmax: int) -> np.ndarray:
+        """Signal covariance in the working space, ``S`` or ``G S Gᵀ``."""
+        return signal_matrix(
+            self._signal_source()[0], lmax, pixel_filter=self._signal_side
+        )
 
     def _restrict_matrix(self, X, *, prefiltered: bool = False) -> np.ndarray:
         """Restrict a symmetric pixel-space matrix to the filter's range.

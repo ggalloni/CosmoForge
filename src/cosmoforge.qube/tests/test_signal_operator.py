@@ -15,8 +15,10 @@ import pytest
 import yaml
 
 from cosmocore import active_pixel_index
+from cosmocore.basis import _problem_dimensions
 from cosmocore.filters import Filter
 from cosmocore.signal_kernels import signal_matrix
+from cosmocore.signal_operator import signal_map
 from qube import Fisher, Spectra
 
 NPIX = hp.nside2npix(4)
@@ -174,6 +176,32 @@ def test_inverse_operator_recipe_is_the_same_run(sky, case):
     assert max(_errors(fisher, spectra, F, y)) < 1e-8
 
 
+def test_the_operator_is_copied(sky, case):
+    """Reusing the caller's buffer after the Fisher does not change the spectra."""
+    operators, maps = case
+    A = operators["wide"][0].copy()
+    F, y = _oracle(sky, A.copy(), sky["N"], maps)
+    fisher = Fisher(
+        sky["cfg"],
+        basis=False,
+        mask=sky["mask"],
+        noise_cov1=sky["N"].copy(),
+        signal_operator=A,
+    )
+    fisher.run()
+    A *= 2
+    spectra = Spectra(sky["cfg"], fisher=fisher, maps1=maps)
+    spectra.run()
+    assert max(_errors(fisher, spectra, F, y)) < 1e-8
+
+
+def test_cost_model_counts_the_source_pixels():
+    """``auto`` must not price pixel-direct on the rows of a wide operator."""
+    A = np.ones((10, 48))
+    theta = np.zeros(48)
+    assert _problem_dimensions(theta, None, 8, 8, signal_map(A))[0] == 48
+
+
 def test_refusals(sky, case):
     A = case[0]["wide"][0]
     n = len(A)
@@ -191,7 +219,7 @@ def test_refusals(sky, case):
         run(signal_operator=A[:-1])
     with pytest.raises(ValueError, match="columns"):
         run(signal_operator=A[:, :-1])
-    with pytest.raises(ValueError, match="non-finite"):
+    with pytest.raises(ValueError, match="infs or NaNs"):
         run(signal_operator=np.full((n, n), np.nan))
     with pytest.raises(NotImplementedError, match="harmonic"):
         run({"method": "pixel", "mode_fraction": 0.9}, signal_operator=A)

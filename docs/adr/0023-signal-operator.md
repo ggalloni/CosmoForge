@@ -60,7 +60,7 @@ the source pixels and `G` brings it back.
   sky anyway.
 - **Kernel paths** (traditional, pixel-direct) build `S` and every `P_b` on the
   source pixels, `n_src²` in memory and time. Prefer the harmonic basis for a
-  wide `A`. `method="auto"` does not weigh this cost.
+  wide `A`; `method="auto"` counts the source pixels when it chooses.
 - **Field blocks** are treated as coupled, as under a filter: T→P leakage couples
   T and P even when the noise does not.
 

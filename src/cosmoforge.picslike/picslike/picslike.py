@@ -62,7 +62,6 @@ from cosmocore import (
     cholesky_solve,
     matrix_inverse_symm,
     matrix_slogdet_symm,
-    signal_matrix,
 )
 
 from .base import BaseLikelihood
@@ -176,9 +175,7 @@ class PICSLike(BaseLikelihood):
 
         self._set_point_spectra(param_point)
 
-        self.signal_matrix = signal_matrix(
-            self._signal_source()[0], self.lmax_signal, pixel_filter=self._signal_side
-        )
+        self.signal_matrix = self._signal_matrix(self.lmax_signal)
 
         if self.rank == 0 and start_time is not None:
             elapsed = time.time() - start_time

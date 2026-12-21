@@ -49,7 +49,6 @@ from cosmocore import (
     matrix_inverse_symm,
     matrix_mult,
     matrix_trace,
-    signal_matrix,
     write_covmat_reduced,
     write_out_matrix,
 )
@@ -299,9 +298,7 @@ class Fisher(Core, MPISharedMemoryMixin):
 
         start_time = time.time() if self.rank == 0 else None
 
-        self.signal_matrix = signal_matrix(
-            self._signal_source()[0], self.lmax_signal, pixel_filter=self._signal_side
-        )
+        self.signal_matrix = self._signal_matrix(self.lmax_signal)
 
         if self.rank == 0 and start_time is not None:
             elapsed = time.time() - start_time
