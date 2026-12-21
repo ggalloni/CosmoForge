@@ -55,6 +55,7 @@ References
 from __future__ import annotations
 
 import time
+import warnings
 from typing import Any
 
 import numpy as np
@@ -513,9 +514,30 @@ class PICSLike(Core, MPISharedMemoryMixin):
 
         # Compute likelihood for each parameter point for this simulation
         for i, param_point in enumerate(param_points):
-            chi2, log_like = self._compute_likelihood_point(param_point)
+            try:
+                chi2, log_like = self._compute_likelihood_point(param_point)
+            except (np.linalg.LinAlgError, ValueError) as exc:
+                # Only a failed Cholesky (S + N or the SMW kernel not positive
+                # definite) marks the point invalid; anything else is a bug.
+                if not str(exc).startswith("dpotrf"):
+                    raise
+                warnings.warn(
+                    f"Covariance not positive definite at "
+                    f"{self.parameter_grid.get_parameter_dict(param_point)} "
+                    f"({exc}); setting ln L = -inf for this point.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                chi2, log_like = np.inf, -np.inf
             local_chi2_values[i] = chi2
             local_log_likelihood[i] = log_like
+
+        # Checked on every rank so all of them raise together.
+        if not any(self.comm.allgather(bool(np.isfinite(local_log_likelihood).any()))):
+            raise ValueError(
+                "Covariance is not positive definite at any grid point; "
+                "no likelihood value could be computed."
+            )
 
         # Gather results from all processes for this simulation
         all_chi2 = self.comm.gather(local_chi2_values, root=0)

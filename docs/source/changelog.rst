@@ -25,6 +25,21 @@ Unreleased
   into every bin, so these runs returned biased deconvolved spectra and
   error bars before. Redefine the binning to leave the emptied bins out.
 
+* ``apply_pixwin`` now does what it says. It was never read before, so the
+  HEALPix pixel window was never applied, whatever the config said. Setting
+  ``apply_pixwin: true`` now multiplies the analytic beam (``smoothing_type``
+  ``none``, ``gaussian``, ``cosine_legacy``, ``cosine_npipe``) by
+  ``hp.pixwin(nside)``: T by the temperature window, E and B by the
+  polarisation window. Runs that set it to ``true`` change their results.
+  Beyond ``lmax = 4*nside``, where healpy's pixel window table ends, it
+  raises ``ValueError``.
+* The ``InputParams`` default of ``apply_pixwin`` changes from ``True`` to
+  ``False``, so every run that never set the key keeps its results
+  bit-identical. The ``*_defaults.yaml`` files already set ``false``.
+* With ``smoothing_type: file`` or an injected ``beam=``, ``apply_pixwin: true``
+  warns and is ignored: that beam is used as given and must carry the pixel
+  window itself.
+
 **Added:**
 
 * ``SpectraManager.label_for_key(key)`` returns the spectrum label a
@@ -33,6 +48,13 @@ Unreleased
 
 **Fixed:**
 
+* ``PICSLike.compute()`` no longer loses the whole grid when the total
+  covariance at one parameter point is not positive definite (e.g. a negative
+  theory ``C_ell`` at ``r < 0``). That point now gets ``ln L = -inf`` and
+  ``chi2 = +inf``, a ``RuntimeWarning`` names it, and every other point is
+  kept. If no point is valid, ``compute()`` raises ``ValueError``. On a
+  harmonic basis a point fails as soon as any ``C_ell < 0``, even where
+  ``S + N`` would still be positive definite.
 * ``Fisher.run()`` and ``Spectra.run()`` on two or more spin-2 components
   (e.g. ``spins: [2, 2]``) under the default ``SymmetryMode.SYMMETRIC`` no
   longer raise ``IndexError``. SYMMETRIC folds each spin-2 cross-pair ``CG``
