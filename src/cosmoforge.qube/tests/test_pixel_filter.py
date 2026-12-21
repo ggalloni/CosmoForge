@@ -524,3 +524,36 @@ class TestGuards:
         }
         with pytest.raises(NotImplementedError, match="spin-2 or multi-field"):
             _run(config, mask, pixel_filter=projector, basis=basis)
+
+
+@pytest.mark.parametrize("geometry", ["QU"], indirect=True)
+class TestSingularFisher:
+    """A filter that empties bins leaves F singular (issue #105)."""
+
+    def test_emptied_bins_block_inversion_but_not_convolved(self, geometry):
+        config, mask, projector = geometry
+        _, spectra = _run(config, mask, pixel_filter=projector)
+
+        # Deprojecting E at l = 2, 3 empties EE and EB there.
+        message = spectra.singular_fisher_error
+        assert message is not None
+        for name in ("EE l=2", "EE l=3", "EB l=2", "EB l=3"):
+            assert name in message
+        assert message.count("l=") == 4
+        assert spectra.invfisher is None
+
+        for mode in ("deconvolved", "decorrelated"):
+            with pytest.raises(ValueError, match="near-empty bins"):
+                spectra.get_power_spectra(mode=mode)
+            with pytest.raises(ValueError, match="near-empty bins"):
+                spectra.get_error_bars(mode=mode)
+
+        y, W, _ = spectra.get_power_spectra(mode="convolved")
+        assert np.all(np.isfinite(y))
+        assert np.array_equal(W, spectra.get_covariance(mode="convolved"))
+
+    def test_unfiltered_fisher_still_inverts(self, geometry):
+        config, mask, _ = geometry
+        _, spectra = _run(config, mask)
+        assert spectra.singular_fisher_error is None
+        assert np.all(np.isfinite(spectra.get_power_spectra()))

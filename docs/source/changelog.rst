@@ -9,6 +9,22 @@ Every pull request that touches package source updates this file; see
 Unreleased
 ----------
 
+**Breaking changes:**
+
+* ``Spectra`` no longer inverts a Fisher matrix that a filter or mask has
+  made singular (issue #105). When some bins keep essentially none of their
+  information (condition number of F, after scaling each spectrum by its
+  largest diagonal element, above ``Spectra.MAX_FISHER_CONDITION = 1e12``),
+  ``Spectra.run()`` logs a warning naming the near-empty bins (for example
+  ``EE l=2, EB l=2``), skips the inversion and does not write
+  ``outcovmatfile`` or ``outerrfile``. ``get_power_spectra``,
+  ``get_covariance``, ``get_error_bars`` and ``write_power_spectra`` then
+  raise ``ValueError`` with that message for ``mode="deconvolved"`` and
+  ``mode="decorrelated"``; ``mode="convolved"`` (raw ``y`` and ``F``) works
+  as before. Inverting such a Fisher spread round-off from the empty bins
+  into every bin, so these runs returned biased deconvolved spectra and
+  error bars before. Redefine the binning to leave the emptied bins out.
+
 **Added:**
 
 * ``SpectraManager.label_for_key(key)`` returns the spectrum label a

@@ -383,6 +383,9 @@ class Spectra(Core, MPISharedMemoryMixin):
         self.qml_results = None
         self.qml_noise_bias = None
         self.invfisher = None
+        # Set when F is too ill-conditioned to invert (issue #105); the
+        # deconvolved and decorrelated accessors raise it as a ValueError.
+        self.singular_fisher_error: str | None = None
         # Populated lazily in compute_qml_spectra so _get_binned_derivative
         # (Core's keyed API consumer) can resolve spectrum_idx → SpectrumKey
         # without threading lists through method signatures.
@@ -612,10 +615,16 @@ class Spectra(Core, MPISharedMemoryMixin):
         absorbed into derivatives). This method computes F⁻¹, F⁻¹/²,
         and writes results to output files.
 
+        If cond(F) exceeds ``MAX_FISHER_CONDITION`` (typically because a
+        filter emptied some bins) F is not inverted: a warning naming the
+        near-empty bins is logged, the covariance and error files are not
+        written, and the deconvolved and decorrelated accessors raise
+        ``ValueError``. The convolved output stays available.
+
         Raises
         ------
         ValueError
-            If Fisher matrix is not available or singular.
+            If Fisher matrix is not available.
         LinAlgError
             If Fisher matrix inversion fails.
         """
@@ -635,6 +644,16 @@ class Spectra(Core, MPISharedMemoryMixin):
             # F^(-1/2) for the decorrelated mode is computed lazily on first
             # request — it costs an O(n_params^3) eigendecomposition that only
             # decorrelated mode consumes.
+
+            self.singular_fisher_error = self._singular_fisher_message(
+                self.fisher_normalized
+            )
+            if self.singular_fisher_error is not None:
+                # Keep the convolved output (y and F need no inversion); the
+                # deconvolved and decorrelated accessors raise this message.
+                self.invfisher = None
+                self.log(f"Warning: {self.singular_fisher_error}", level=1)
+                return
 
             # Invert Fisher matrix
             self.log("Inverting normalized Fisher matrix", level=2)
@@ -659,6 +678,57 @@ class Spectra(Core, MPISharedMemoryMixin):
             error_bars = np.zeros((nbins, nspectra), dtype=np.float64)
             vec_to_cl(vec_error_bars, error_bars)
             writecl(self.params.outerrfile, error_bars)
+
+    #: Condition number of the per-spectrum scaled F above which F is not
+    #: inverted: past it F^-1 y spreads round-off from near-empty bins into
+    #: every bin (issue #105). Unfiltered spectra span at most ~1e8 between
+    #: their best and worst bins; a bin a filter emptied keeps <= 1e-15.
+    MAX_FISHER_CONDITION = 1e12
+
+    def _singular_fisher_message(self, fisher: np.ndarray) -> str | None:
+        """Return why ``fisher`` cannot be inverted, or ``None`` if it can.
+
+        Each spectrum's rows and columns are first divided by the square root
+        of that spectrum's largest diagonal element. The raw cond(F) mixes
+        units: TT and EE entries sit ~15 orders apart in an unfiltered T+QU
+        run, while a bin a filter emptied sits ~18 orders below the rest of
+        its own spectrum.
+
+        The bins named are those carrying the eigenvectors of the near-null
+        directions, one bin per direction, so the count matches the number
+        of eigenvalues below ``max / MAX_FISHER_CONDITION``.
+        """
+        nbins = self.bins.nbins
+        block_max = np.diag(fisher).reshape(-1, nbins).max(axis=1)
+        scale = np.repeat(np.sqrt(np.maximum(block_max, np.finfo(float).tiny)), nbins)
+        eigenvalues, eigenvectors = eigh(fisher / np.outer(scale, scale))
+        top = eigenvalues.max()
+        null = eigenvalues <= top / self.MAX_FISHER_CONDITION
+        if top <= 0 or not null.any():
+            return None
+        cond = top / eigenvalues.min() if eigenvalues.min() > 0 else np.inf
+
+        weight = (eigenvectors[:, null] ** 2).sum(axis=1)
+        params = np.sort(np.argsort(weight)[::-1][: null.sum()])
+        labels = self._spectrum_labels()
+        names = []
+        for i in params:
+            spectrum, b = divmod(int(i), nbins)
+            label = labels[spectrum] if labels else f"spectrum {spectrum}"
+            lo, hi = int(self.bins.lmins[b]), int(self.bins.lmaxs[b])
+            names.append(f"{label} l={lo}" if lo == hi else f"{label} l={lo}-{hi}")
+        return (
+            f"Fisher matrix is singular (scaled cond(F) = {cond:.1e} > "
+            f"{self.MAX_FISHER_CONDITION:.0e}): near-empty bins {', '.join(names)}. "
+            "A filter or mask probably removes every mode of these bins; "
+            "redefine the binning to exclude them. The convolved output "
+            '(get_power_spectra(mode="convolved")) needs no inversion and '
+            "is still available."
+        )
+
+    def _require_invertible_fisher(self) -> None:
+        if self.singular_fisher_error is not None:
+            raise ValueError(self.singular_fisher_error)
 
     def _compute_inv_fisher_sqrt(self, fisher: np.ndarray) -> None:
         """
@@ -1351,6 +1421,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         np.ndarray
             Deconvolved power spectrum estimates, same shape as input.
         """
+        self._require_invertible_fisher()
         if self.invfisher is None:
             raise ValueError("Fisher inversion must be set up first.")
         return spectra @ self.invfisher
@@ -1437,6 +1508,9 @@ class Spectra(Core, MPISharedMemoryMixin):
         ------
         ValueError
             If mode is not one of "deconvolved", "decorrelated", "convolved".
+            Also if mode is "deconvolved" or "decorrelated" and the Fisher
+            matrix was too ill-conditioned to invert; the message names the
+            near-empty bins.
 
         Notes
         -----
@@ -1639,6 +1713,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         numpy.ndarray
             Decorrelated power spectrum estimates with shape (nsims, n_params).
         """
+        self._require_invertible_fisher()
         if self.inv_fisher_sqrt is None:
             self._compute_inv_fisher_sqrt(self.fisher_normalized)
 
@@ -1909,6 +1984,9 @@ class Spectra(Core, MPISharedMemoryMixin):
         ------
         ValueError
             If mode is not one of "deconvolved", "decorrelated", "convolved".
+            Also if mode is "deconvolved" or "decorrelated" and the Fisher
+            matrix was too ill-conditioned to invert; the message names the
+            near-empty bins.
 
         Notes
         -----
@@ -1950,6 +2028,9 @@ class Spectra(Core, MPISharedMemoryMixin):
 
         if self.rank != 0:
             return None
+
+        if mode != "convolved":
+            self._require_invertible_fisher()
 
         if mode == "deconvolved":
             if self.invfisher is None:
@@ -1996,6 +2077,9 @@ class Spectra(Core, MPISharedMemoryMixin):
         ------
         ValueError
             If mode is not one of "deconvolved", "decorrelated", "convolved".
+            Also if mode is "deconvolved" or "decorrelated" and the Fisher
+            matrix was too ill-conditioned to invert; the message names the
+            near-empty bins.
 
         Notes
         -----
