@@ -201,4 +201,3 @@ mis-modelled noise enters as `ΔC = N_true − N`.
   cosmocore.
 - The accessors become public surface of `Fisher` and follow the deprecation
   policy of ADR-0018.
-- `Spectra`'s private derivative wrapper delegates to `Fisher.get_derivative`.
