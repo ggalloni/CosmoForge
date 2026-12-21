@@ -41,4 +41,5 @@ Core Modules
    cosmocore/settings
    cosmocore/signal_kernels
    cosmocore/spectra_io
+   cosmocore/map_set
    cosmocore/spectrum_key
