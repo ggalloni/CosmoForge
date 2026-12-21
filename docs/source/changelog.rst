@@ -125,6 +125,18 @@ Unreleased
 
 **Fixed:**
 
+* ``qube-memory-budget`` counts every dense array a pixel filter keeps (issue
+  #98). ``BudgetConfig`` and ``PixelDirectBudgetConfig`` take ``filter_kind``
+  (``None``, ``"projector"`` or ``"graded"``) and ``carries_q_removed``; the
+  CLI takes ``--filter-kind`` and ``--carries-q-removed``. A graded filter adds
+  its ``U``, a projector that keeps ``Q_removed`` adds it (MPI rank 0 only),
+  and a full-rank filter is no longer read as no filter when its kind is given.
+  ``working_dim`` below ``n_pix`` without a kind still means a projector. The
+  factors now count from ``covariance_setup`` on, and the pixel-direct budget
+  drops two arrays that a filtered run never allocates, so its filtered numbers
+  change; it now matches a measured filtered run to 2%. Unfiltered budgets are
+  unchanged.
+
 * ``Spectra(pixel_filter=...)`` without ``fisher=`` under MPI, with the filter
   passed on rank 0 only: the other ranks now get it from the internal Fisher.
   They used to run without the filter.

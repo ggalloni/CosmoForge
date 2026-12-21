@@ -53,6 +53,12 @@ Calibration points:
   ``cache_derivatives=True`` (1.00); T/64 3.04 vs 3.00 GiB cached.
   Cells below n_pix ≈ 2400 are baseline- and allocator-dominated and
   carry no calibration information.
+- **Pixel-direct fisher_run peak under a filter** at T/64 fsky=0.1
+  (n_pix=4900, rank=3920, cached, one process on a 4-core Linux
+  container, 2026-12-21, ``benchmark_memory_scaling.py --filter``, above
+  baseline RSS): projector with ``Q_removed`` 2.10 GiB predicted vs
+  2.07 GiB measured; graded 2.21 GiB predicted vs 2.18 GiB measured. The
+  harmonic path's filter terms are modelled, not measured.
 """
 
 from dataclasses import dataclass, field
@@ -60,6 +66,38 @@ from typing import Literal
 
 GIBIBYTE: int = 1024**3
 _BYTES_PER_DOUBLE: int = 8
+
+FilterKind = Literal["projector", "graded"]
+
+
+def _check_filter(config: "BudgetConfig | PixelDirectBudgetConfig") -> None:
+    if config.working_dim is not None and not 0 < config.working_dim <= config.n_pix:
+        raise ValueError(
+            f"working_dim={config.working_dim} must be in 1..n_pix={config.n_pix}"
+        )
+    if config.filter_kind not in (None, "projector", "graded"):
+        raise ValueError(
+            f"filter_kind={config.filter_kind!r} must be None, 'projector' or 'graded'"
+        )
+    if config.carries_q_removed and (
+        not config.has_filter or config.filter_kind == "graded"
+    ):
+        raise ValueError("carries_q_removed needs a projector: only one has Q_removed")
+
+
+def _filter_terms(config: "BudgetConfig | PixelDirectBudgetConfig") -> dict[str, int]:
+    """Dense factors of the ``Filter`` record, alive from before the first stage."""
+    if not config.has_filter:
+        return {}
+    column = config.n_pix * _BYTES_PER_DOUBLE
+    terms = {"W (filter basis, held all run)": column * config.r}
+    if config.filter_kind == "graded":
+        terms["U (graded filter range basis, held all run)"] = column * config.r
+    if config.carries_q_removed:
+        terms["Q_removed (removed subspace, rank 0 only)"] = column * (
+            config.n_pix - config.r
+        )
+    return terms
 
 
 @dataclass(frozen=True)
@@ -71,10 +109,21 @@ class BudgetConfig:
         count: it sizes the V build and the pixel-space buffers even under a
         filter.
     working_dim: dimension every restricted object carries, i.e. the filter's
-        rank. None means no filter, and it equals ``n_pix``. The dense stages
+        rank. None means ``n_pix``: no filter, or an invertible one when
+        ``filter_kind`` is set. The dense stages
         (Cholesky of N, V_N_inv, the SMW solves) scale with this, while the V
         build and S_fixed are still born at ``n_pix``, so a filtered run peaks
         with both alive.
+    filter_kind: None, "projector" or "graded" (``Filter.is_projector``). A
+        filter keeps ``W``, ``n_pix × rank``; a graded one keeps a separate
+        ``U`` of the same shape, which for a projector is ``W`` itself. None
+        with ``working_dim < n_pix`` is budgeted as a projector; None at full
+        rank means no filter.
+    carries_q_removed: True adds the projector's ``Q_removed``,
+        ``n_pix × (n_pix − rank)``. ``Filter.from_deprojection`` and ``&``
+        always keep it, ``from_operator`` keeps it for a projector and
+        ``from_subspace`` never does. Only MPI rank 0 holds it, so leave it
+        False when budgeting the other ranks.
     n_modes: total mode count after V projection. The calculator does not
         derive this from lmax_signal because mode counting depends on spin
         and m=0 exclusions.
@@ -95,14 +144,13 @@ class BudgetConfig:
     lmax: int | None = None
     release_pixel_projector: bool = True
     working_dim: int | None = None
+    filter_kind: FilterKind | None = None
+    carries_q_removed: bool = False
 
     def __post_init__(self) -> None:
         if self.n_pix <= 0:
             raise ValueError(f"n_pix must be positive (got {self.n_pix})")
-        if self.working_dim is not None and not 0 < self.working_dim <= self.n_pix:
-            raise ValueError(
-                f"working_dim={self.working_dim} must be in 1..n_pix={self.n_pix}"
-            )
+        _check_filter(self)
         if self.n_modes <= 0:
             raise ValueError(f"n_modes must be positive (got {self.n_modes})")
         if self.lmax_signal <= 0:
@@ -121,7 +169,7 @@ class BudgetConfig:
 
     @property
     def has_filter(self) -> bool:
-        return self.working_dim is not None and self.working_dim < self.n_pix
+        return self.filter_kind is not None or self.r < self.n_pix
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -134,7 +182,8 @@ class PixelDirectBudgetConfig:
 
     n_pix: total pixel count (same convention as BudgetConfig): the pointing
         count, which still sizes the kernel buffers under a filter.
-    working_dim: the filter's rank, or None for no filter. The kernel output
+    working_dim, filter_kind, carries_q_removed: the filter, as in
+        ``BudgetConfig``. The kernel output
         and the scratch buffer stay ``n_pix²``; every solve, inverse and
         cached derivative shrinks to ``working_dim²``.
     lmax_signal: signal-cov ceiling (Layer A). Optional, and read by nothing
@@ -164,14 +213,13 @@ class PixelDirectBudgetConfig:
     cache_derivatives: bool = False
     lmax_signal: int | None = None
     working_dim: int | None = None
+    filter_kind: FilterKind | None = None
+    carries_q_removed: bool = False
 
     def __post_init__(self) -> None:
         if self.n_pix <= 0:
             raise ValueError(f"n_pix must be positive (got {self.n_pix})")
-        if self.working_dim is not None and not 0 < self.working_dim <= self.n_pix:
-            raise ValueError(
-                f"working_dim={self.working_dim} must be in 1..n_pix={self.n_pix}"
-            )
+        _check_filter(self)
         if self.lmax_signal is not None and self.lmax_signal <= 0:
             raise ValueError(f"lmax_signal must be positive (got {self.lmax_signal})")
         if self.n_bins <= 0:
@@ -186,7 +234,7 @@ class PixelDirectBudgetConfig:
 
     @property
     def has_filter(self) -> bool:
-        return self.working_dim is not None and self.working_dim < self.n_pix
+        return self.filter_kind is not None or self.r < self.n_pix
 
 
 @dataclass
@@ -238,14 +286,14 @@ def predict_qube_budget(config: BudgetConfig) -> QUBEBudget:
     mode_pix = config.n_modes * config.n_pix * _BYTES_PER_DOUBLE
     # Restricted counterparts. Without a filter r == n_pix and every term
     # below collapses to the unfiltered one, so the calibrated numbers are
-    # unchanged. The filter terms are modelled, not measured.
+    # unchanged. The filter terms are modelled, not measured on this path.
     work_sq = config.r * config.r * _BYTES_PER_DOUBLE
     mode_work = config.n_modes * config.r * _BYTES_PER_DOUBLE
-    filter_W = config.n_pix * config.r * _BYTES_PER_DOUBLE if config.has_filter else 0
+    filter_terms = _filter_terms(config)
 
     covariance_setup = StageBudget(
         name="covariance_setup",
-        persistent={"Cov_T": work_sq},
+        persistent={"Cov_T": work_sq, **filter_terms},
         transient={
             "Cov_T (asfortranarray copy on read)": pix_sq,
             **(
@@ -263,9 +311,8 @@ def predict_qube_budget(config: BudgetConfig) -> QUBEBudget:
         "L (Cholesky factor of N, in-place)": work_sq,
         "V_N_inv": mode_work,
         "V_Ninv_VT (M kernel)": mode_sq,
+        **filter_terms,
     }
-    if filter_W:
-        basis_persistent["W (filter basis, held all run)"] = filter_W
     if config.has_switch:
         # _noise_cov_T diverges from _V_Ninv_VT only on the switch path; the
         # no-switch path aliases the buffer (harmonic.py:322).
@@ -319,11 +366,14 @@ def predict_pixel_direct_budget(config: PixelDirectBudgetConfig) -> QUBEBudget:
     # buffer stay n_pix²; everything solved or cached shrinks to r². Without a
     # filter the two are equal and the calibrated numbers are unchanged.
     work_sq = config.r * config.r * _BYTES_PER_DOUBLE
-    filter_W = config.n_pix * config.r * _BYTES_PER_DOUBLE if config.has_filter else 0
+    filter_terms = _filter_terms(config)
 
     covariance_setup = StageBudget(
         name="covariance_setup",
-        persistent={"Cov_T (Core retains; not nullified for pixel-direct)": work_sq},
+        persistent={
+            "Cov_T (Core retains; not nullified for pixel-direct)": work_sq,
+            **filter_terms,
+        },
         transient={
             "Cov_T (asfortranarray copy on read)": pix_sq,
             **(
@@ -340,10 +390,11 @@ def predict_pixel_direct_budget(config: PixelDirectBudgetConfig) -> QUBEBudget:
     # never allocates the fixed-multipole signal matrix.
     basis_persistent: dict[str, int] = {
         "Cov_T (carried from covariance_setup)": work_sq,
-        "basis._N (asfortranarray F-order copy)": work_sq,
+        **filter_terms,
     }
-    if filter_W:
-        basis_persistent["W (filter basis, held all run)"] = filter_W
+    if not config.has_filter:
+        # restrict() returns F-order, so under a filter basis._N aliases Cov_T.
+        basis_persistent["basis._N (asfortranarray F-order copy)"] = work_sq
     basis_setup = StageBudget(name="basis_setup", persistent=basis_persistent)
 
     # fisher_run: C_inv (full pixel-space inverse) plus the cinv_times_dcb
@@ -361,8 +412,8 @@ def predict_pixel_direct_budget(config: PixelDirectBudgetConfig) -> QUBEBudget:
         "cinv_times_dcb (n_params dense pixel matrices)": config.n_params * work_sq,
     }
     if config.has_filter:
-        # Each bin's kernel output is born n × n and conjugated to r × r.
-        fisher_transient["binned kernel output (before conjugation)"] = pix_sq
+        # Each bin's kernel output is born n × n and conjugated to r × r. The
+        # n × n buffer is the one _direct_pix_buffer already counts.
         fisher_transient["conjugation intermediate (W^T dC)"] = (
             config.r * config.n_pix * _BYTES_PER_DOUBLE
         )
@@ -405,7 +456,8 @@ def _format_bytes(b: int) -> str:
 
 def _format_table(budget: QUBEBudget) -> str:
     cfg = budget.config
-    rank = f"  rank={cfg.r}" if cfg.has_filter else ""
+    kind = cfg.filter_kind or "projector"
+    rank = f"  rank={cfg.r}  filter={kind}" if cfg.has_filter else ""
     if isinstance(cfg, BudgetConfig):
         switch_str = f"lmax={cfg.lmax}" if cfg.lmax is not None else "no switch"
         header = (
@@ -475,6 +527,19 @@ def _main() -> None:  # pragma: no cover - CLI entry point
         "an unfiltered run, where it equals --n-pix",
     )
     parser.add_argument(
+        "--filter-kind",
+        choices=["projector", "graded"],
+        default=None,
+        help="kind of filter; a graded one keeps U next to W. Needed for a "
+        "full-rank filter; a lower --working-dim alone means projector",
+    )
+    parser.add_argument(
+        "--carries-q-removed",
+        action="store_true",
+        help="the projector keeps its removed subspace (from_deprojection, "
+        "from_operator, &): adds n_pix × (n_pix − rank), on MPI rank 0 only",
+    )
+    parser.add_argument(
         "--lmax-signal",
         type=int,
         default=None,
@@ -526,6 +591,8 @@ def _main() -> None:  # pragma: no cover - CLI entry point
             lmax=args.lmax,
             release_pixel_projector=not args.keep_pixel_projector,
             working_dim=args.working_dim,
+            filter_kind=args.filter_kind,
+            carries_q_removed=args.carries_q_removed,
         )
         print(predict_qube_budget(config).format_table())
     else:
@@ -538,6 +605,8 @@ def _main() -> None:  # pragma: no cover - CLI entry point
             n_params=args.n_params,
             cache_derivatives=args.cache_derivatives,
             working_dim=args.working_dim,
+            filter_kind=args.filter_kind,
+            carries_q_removed=args.carries_q_removed,
         )
         print(predict_pixel_direct_budget(config).format_table())
 
