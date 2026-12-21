@@ -12,8 +12,14 @@ known exactly in every method, so the comparison isolates likelihood *shape*.
 
 Methods (flat prior on A, posterior on a grid). Bandpower methods know only the
 foreground bandpowers F_b; they are judged by calibration over sims (PIT/coverage):
-  pixel_f    exact pixel likelihood d ~ N(f, A S + N): knows the foreground *map*,
-             so it is an information bound, not the bandpower-level truth
+  pixel_f     exact pixel likelihood d ~ N(f, A S + N): knows the foreground *map*
+  pixel_t1    same, foreground amplitude marginalised (one template, flat prior)
+  pixel_tl    same, one free amplitude per ell (per-ell templates, flat prior):
+              the closest linear analogue of "foreground power per ell, phases known"
+  pixel_gauss d ~ N(0, A S + N + S_fg): foreground as a Gaussian random field,
+              the pixel analogue of hl_gauss
+  The pixel_t* ladder still knows the foreground phases, which bandpowers do not,
+  so it bounds the bandpower methods from above; it is not their exact truth.
   hl_gauss   HL on C_hat vs A C + F, covariance with Gaussian random foregrounds
   hl_fixed   option (a): same HL, covariance with the foreground map held fixed
   hl_sub     option (b): HL on C_hat - F (+ offset), same fixed-foreground covariance
@@ -67,11 +73,19 @@ def foreground_map(cl_cmb, beam, ratio, seed):
     fl = beam.copy()
     fl[:LMIN] = 0.0  # no monopole/dipole: keep the foreground inside the modelled ells
     alm = hp.almxfl(alm, fl)
-    f = hp.alm2map(alm, NSIDE, lmax=LMAX)
     # Scale so the full-sky foreground power is `ratio` x CMB over ell 2..5.
-    cl_f = hp.anafast(f, lmax=LMAX) / beam**2
-    f *= np.sqrt(ratio * cl_cmb[2:6].sum() / cl_f[2:6].sum())
-    return f, hp.anafast(f, lmax=LMAX)
+    cl_f = hp.alm2cl(alm) / beam**2
+    alm *= np.sqrt(ratio * cl_cmb[2:6].sum() / cl_f[2:6].sum())
+    f = hp.alm2map(alm, NSIDE, lmax=LMAX)
+    # Per-ell components: sum to f exactly (alm2map is linear), used as templates.
+    ell_of = hp.Alm.getlm(LMAX)[0]
+    f_ell = np.array(
+        [
+            hp.alm2map(np.where(ell_of == ll, alm, 0), NSIDE, lmax=LMAX)
+            for ll in range(LMIN, LMAX + 1)
+        ]
+    ).T
+    return f, f_ell, hp.alm2cl(alm)
 
 
 def build(args):
@@ -101,7 +115,7 @@ def build(args):
     sigma_pix = np.sqrt(n_white * npix / (4 * np.pi))
     Nd = np.full(obs.sum(), sigma_pix**2)
 
-    f_full, cl_f_full = foreground_map(cl, beam, args.fg_ratio, args.seed + 1)
+    f_full, f_ell, cl_f_full = foreground_map(cl, beam, args.fg_ratio, args.seed + 1)
     return dict(
         cl=cl,
         beam=beam,
@@ -113,6 +127,7 @@ def build(args):
         Nd=Nd,
         sigma_pix=sigma_pix,
         f=f_full[obs],
+        f_ell=f_ell[obs],
         cl_f_full=cl_f_full,
     )
 
@@ -142,6 +157,7 @@ def qml_setup(m):
     A_ = np.einsum("bij,jk->bik", CiP, Ci @ T)
     cov_gauss_fg = Finv @ (0.5 * np.einsum("aij,bji->ab", A_, A_)) @ Finv
     return dict(
+        Sfg=Sfg,
         Ci=Ci,
         y=y,
         Finv=Finv,
@@ -166,6 +182,31 @@ def simulate(m, nsims, seed):
     ).T
     n = rng.normal(0.0, m["sigma_pix"], s.shape)
     return s, n
+
+
+def pixel_loglike(d, S, K, T=None):
+    """Exact log L(A) for d ~ N(T alpha, A S + K) on A_GRID, shape (nsims, G).
+
+    With templates T, alpha is marginalised with a flat prior: the projected chi^2
+    plus the log det(T^t C^-1 T) term, which depends on A and must be kept.
+    """
+    L = np.linalg.cholesky(K)
+    Li = np.linalg.inv(L)
+    lam, U = np.linalg.eigh(Li @ S @ Li.T)
+    lam = np.clip(lam, 0, None)
+    R = U.T @ (Li @ d)  # (n, k): C(A) is diagonal, Alam+1, in this basis
+    if T is None:
+        D = 1.0 / (A_GRID[None, :] * lam[:, None] + 1.0)  # (n, G)
+        return -0.5 * ((R**2).T @ D - np.log(D).sum(0)[None, :])
+    tau = U.T @ (Li @ T)  # (n, t)
+    out = np.empty((d.shape[1], A_GRID.size))
+    for g, a in enumerate(A_GRID):
+        dv = 1.0 / (a * lam + 1.0)
+        M = tau.T @ (dv[:, None] * tau)
+        B = tau.T @ (dv[:, None] * R)
+        chi = dv @ R**2 - np.sum(B * np.linalg.solve(M, B), axis=0)
+        out[:, g] = -0.5 * (chi - np.log(dv).sum() + np.linalg.slogdet(M)[1])
+    return out
 
 
 def hl_g(x):
@@ -254,13 +295,25 @@ def main():
     AC = A_GRID[:, None] * C_ell[None, :]  # (G, nb)
     ll = {}
 
-    # pixel_f: exact pixel likelihood with f known; whiten with N, diagonalise S once.
-    w = 1 / np.sqrt(m["Nd"])
-    lam, U = np.linalg.eigh(w[:, None] * m["S"] * w[None, :])
-    lam = np.clip(lam, 0, None)
-    r2 = (U.T @ (w[:, None] * (d - m["f"][:, None]))).T ** 2  # (k, n)
-    denom = A_GRID[None, :] * lam[:, None] + 1.0  # (n, G)
-    ll["pixel_f"] = -0.5 * (r2 @ (1 / denom) + np.log(denom).sum(0)[None, :])
+    # Pixel likelihoods, from most to least foreground knowledge.
+    Nmat = np.diag(m["Nd"])
+    ll["pixel_f"] = pixel_loglike(d - m["f"][:, None], m["S"], Nmat)
+    ll["pixel_t1"] = pixel_loglike(d, m["S"], Nmat, m["f"][:, None])
+    ll["pixel_tl"] = pixel_loglike(d, m["S"], Nmat, m["f_ell"])
+    ll["pixel_gauss"] = pixel_loglike(d, m["S"], Nmat + q["Sfg"])
+
+    # Self-check of the marginalised branch against dense algebra, two A values.
+    def dense(a, x, T):
+        Ci_a = np.linalg.inv(a * m["S"] + Nmat)
+        b = T.T @ Ci_a @ x
+        M = T.T @ Ci_a @ T
+        chi = x @ Ci_a @ x - b @ np.linalg.solve(M, b)
+        return -0.5 * (chi - np.linalg.slogdet(Ci_a)[1] + np.linalg.slogdet(M)[1])
+
+    i1, i2 = 300, 1200
+    ref = dense(A_GRID[i1], d[:, 0], m["f_ell"]) - dense(A_GRID[i2], d[:, 0], m["f_ell"])
+    got = ll["pixel_tl"][0, i1] - ll["pixel_tl"][0, i2]
+    assert np.isclose(got, ref, rtol=1e-6, atol=1e-6), (got, ref)
 
     tot = chat + N_b
     fid_tot = C_ell + F_b + N_b
