@@ -97,6 +97,7 @@ from .in_out import (
     writecl,
 )
 from .logger import CosmoLogger, Timer, get_logger, get_logger_from_params
+from .map_set import MapSet
 from .mpi_utils import MPISharedMemoryMixin
 from .settings import InputParams
 from .signal_kernels import (
@@ -201,6 +202,8 @@ __all__ = [
     "matrix_slogdet_symm",
     "matrix_trace",
     "spec2idx",
+    # map_set
+    "MapSet",
     # spectrum_key
     "Slot",
     "SpectrumKey",

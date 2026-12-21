@@ -62,6 +62,20 @@ Unreleased
   ``SpectrumKey`` stands for. Under ``SymmetryMode.SYMMETRIC`` the cross-pair
   ``GC`` key names the ``E_i B_j`` label.
 
+* QML accessors on ``Fisher`` (ADR-0022), to compute the bias and true
+  covariance a systematic induces without a systematic-specific API:
+  ``to_analysis_space(x, map_set)`` maps a pixel-space map or covariance into
+  the weighted coordinates the estimator works in, ``get_qml_kernel(spectrum,
+  b)`` and ``get_derivative(spectrum, b)`` return ``E_b`` and ``P_b`` there,
+  and ``get_model_covariance(map_set)`` returns the covariance of the weighted
+  data. They hold on every path (traditional, pixel and harmonic basis, with
+  or without ``pixel_filter``) and carry the Fisher normalisation, so
+  ``2 tr(E_b K E_b' K)`` is the Fisher matrix. New tutorial
+  *Systematics and Foregrounds* with the recipe.
+
+* ``cosmocore.MapSet`` (``ONE``, ``TWO``) selects the ``maps1``/``noise_cov1``
+  or ``maps2``/``noise_cov2`` input of a cross-spectrum.
+
 **Fixed:**
 
 * ``PICSLike.compute()`` no longer loses the whole grid when the total
