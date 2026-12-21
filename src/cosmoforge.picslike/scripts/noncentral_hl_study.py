@@ -304,6 +304,64 @@ def averaged_check(ll):
         )
 
 
+def plot_averaged(ll, out, title):
+    """<dchi2>, exp(-<dchi2>/2) and per-sim MLEs for the main methods."""
+    import matplotlib.pyplot as plt
+
+    ink, ink2 = "#191919", "#666666"
+    show = {
+        "pixel_f": ("pixel, foreground map known", "#8a8a8a", "--"),
+        "hl_fixed": ("HL, fixed-foreground covariance (a)", "#00b894", "-"),
+        "fsky_ncx2": ("f_sky-rescaled noncentral χ²", "#f47230", "-"),
+        "cum_ncx2": ("cumulant-matched noncentral χ² + copula", "#257de0", "-"),
+    }
+    plt.rc("axes", edgecolor=ink2, labelcolor=ink, titlecolor=ink, linewidth=0.8)
+    plt.rc("xtick", color=ink2)
+    plt.rc("ytick", color=ink2)
+    fig, ax = plt.subplots(1, 3, figsize=(18, 5.2))
+    for key, (label, c, ls) in show.items():
+        x = ll[key]
+        ok = np.isfinite(x).all(axis=1)
+        chi = -2 * x[ok].mean(0)
+        chi -= chi.min()
+        ax[0].plot(A_GRID, chi, color=c, ls=ls, lw=2, label=label)
+        ax[1].plot(A_GRID, np.exp(-0.5 * chi), color=c, ls=ls, lw=2)
+        mle = A_GRID[np.argmax(x[ok], axis=1)]
+        ax[2].hist(
+            mle,
+            bins=np.linspace(0, 2.5, 51),
+            histtype="step",
+            lw=2,
+            color=c,
+            ls=ls,
+            density=True,
+        )
+    for a in ax:
+        a.set_xlim(0, 2.5)
+        a.axvline(1.0, color=ink2, lw=0.8)
+        a.spines[["top", "right"]].set_visible(False)
+        a.set_xlabel("CMB amplitude A  (true value 1)")
+    ax[0].set_ylim(0, 25)
+    ax[0].set_ylabel("⟨−2 ln L(A)⟩ − min")
+    ax[0].set_title(f"Average over {ll['pixel_f'].shape[0]} simulations", fontsize=11)
+    ax[1].set_ylim(0, 1.05)
+    ax[1].set_ylabel("exp(−½ ⟨Δχ²⟩)")
+    ax[1].set_title("Averaged likelihood shape", fontsize=11)
+    ax[2].set_yticks([])
+    ax[2].spines["left"].set_visible(False)
+    ax[2].set_title("Per-simulation maximum-likelihood A", fontsize=11)
+    ax[0].legend(
+        frameon=False,
+        fontsize=10,
+        loc="upper center",
+        bbox_to_anchor=(1.7, -0.16),
+        ncol=2,
+    )
+    fig.suptitle(title, fontsize=13, color=ink)
+    fig.subplots_adjust(left=0.05, right=0.99, top=0.86, bottom=0.27, wspace=0.18)
+    fig.savefig(out, dpi=200)
+
+
 def summarize(loglikes):
     """Posterior mean/std and PIT u = P(A < 1 | data): calibrated iff u ~ Uniform(0,1)."""
     out = {}
@@ -332,6 +390,7 @@ def main():
     )
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--gal-cut", type=float, default=20.0, help="deg; 0 = full sky")
+    ap.add_argument("--plot", help="write the averaged-likelihood figure here")
     args = ap.parse_args()
 
     m = build(args)
@@ -424,6 +483,13 @@ def main():
         assert dev < 0.05, dev
 
     averaged_check(ll)
+    if args.plot:
+        sky = "full sky" if args.gal_cut == 0 else f"cut sky (|b| > {args.gal_cut:g}°)"
+        plot_averaged(
+            ll,
+            args.plot,
+            f"{sky}, f_sky = {m['fsky']:.2f}, foreground/CMB = {args.fg_ratio:g}",
+        )
     res = summarize(ll)
     sig_fisher = 1 / np.sqrt(C_ell @ np.linalg.solve(cov_an, C_ell))
     print(
