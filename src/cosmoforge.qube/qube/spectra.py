@@ -704,7 +704,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         eigenvalues, eigenvectors = eigh(fisher / np.outer(scale, scale))
         top = eigenvalues.max()
         null = eigenvalues <= top / self.MAX_FISHER_CONDITION
-        if top <= 0 or not null.any():
+        if not null.any():  # top <= 0 makes every direction null
             return None
         cond = top / eigenvalues.min() if eigenvalues.min() > 0 else np.inf
 

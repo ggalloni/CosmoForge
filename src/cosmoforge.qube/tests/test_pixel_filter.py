@@ -557,3 +557,11 @@ class TestSingularFisher:
         _, spectra = _run(config, mask)
         assert spectra.singular_fisher_error is None
         assert np.all(np.isfinite(spectra.get_power_spectra()))
+
+    def test_all_zero_fisher_is_singular(self, geometry):
+        config, mask, _ = geometry
+        _, spectra = _run(config, mask)
+        zero = np.zeros_like(spectra.fisher_normalized)
+        message = spectra._singular_fisher_message(zero)
+        assert message is not None
+        assert message.count("l=") == zero.shape[0]
