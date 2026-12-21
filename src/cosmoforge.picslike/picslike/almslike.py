@@ -108,8 +108,9 @@ class ALMSLike(BaseLikelihood):
         ``labels`` (``"T"``, or ``"E"`` and ``"B"`` for a spin-2 field).
         """
         bm = self.basis_manager
+        width = max(len(lab) for f in self.collection.fields for lab in f.labels)
         table = np.zeros(
-            bm._mode_offsets[-1], dtype=[("label", "U32"), ("ell", int), ("m", int)]
+            bm._mode_offsets[-1], dtype=[("label", f"U{width}"), ("ell", int), ("m", int)]
         )
         for i, field in enumerate(self.collection.fields):
             lmin = max(bm._lmin_smw, bm._lmin_signal[i])
@@ -136,7 +137,10 @@ class ALMSLike(BaseLikelihood):
         ):
             selector = {"labels": list(selector)}
         if not isinstance(selector, dict):
-            idx = np.unique(np.asarray(selector, dtype=int))
+            idx = np.asarray(selector)
+            if idx.ndim != 1 or not np.issubdtype(idx.dtype, np.integer):
+                raise ValueError("Mode indices must be a 1-D integer array.")
+            idx = np.unique(idx)
             if idx.size == 0 or idx[0] < 0 or idx[-1] >= len(table):
                 raise ValueError(f"Mode indices must lie in [0, {len(table)}).")
             return idx
@@ -175,6 +179,8 @@ class ALMSLike(BaseLikelihood):
         # Validate and build â on every rank first: a rank with no grid points
         # would otherwise skip the check and wait in compute()'s collectives.
         self._alm_data()
+        if self._target is not None:
+            self._target_idx = self.select_modes(self._target)
         super().compute()
 
     def get_alm(self) -> np.ndarray:

@@ -78,6 +78,11 @@ def test_run_refuses_before_scanning(tqu_cfg):
         ALMSLike(tqu_cfg, "harmonic").run()
 
 
+def test_run_refuses_a_bad_target_before_scanning(tqu_cfg):
+    with pytest.raises(ValueError, match="exactly one"):
+        ALMSLike(tqu_cfg, target="X").run()
+
+
 def test_run_end_to_end(tqu_cfg):
     alm = ALMSLike(params=tqu_cfg)
     alm.run()
@@ -120,6 +125,9 @@ def test_mode_table_labels_every_mode_once(tqu_cfg):
         ("X", "exactly one"),
         ({"labels": "B", "ell": 40}, "no mode"),
         ({"lab": "B"}, "keys"),
+        ([1.9], "integer"),
+        ([[1, 2]], "integer"),
+        ([-1], "lie in"),
     ],
 )
 def test_select_modes_refuses(tqu_cfg, selector, match):
