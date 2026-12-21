@@ -48,6 +48,27 @@ Labels are the config's ``labels``; ``get_mode_table()`` lists the label,
 ``ell`` and ``m`` of every mode. Only multipoles the basis keeps can be
 selected. Marginal and conditional values are on their own scale, not PICSLike's.
 
+Saving and reloading the compressed data
+----------------------------------------
+
+The costly step is the compression (``N⁻¹`` and ``V N⁻¹ Vᵀ``). Do it once and
+save the result; later runs read it back and rebuild only ``Λ(θ)``:
+
+.. code-block:: python
+
+   like = ALMSLike(params="config.yaml")
+   like.run()
+   like.save_data("alm.npz")  # â, N_h, offsets, mode table
+
+   again = ALMSLike(params="config.yaml", alm_data="alm.npz", target="B")
+   again.run()  # no maps, mask, noise covariance or basis
+
+The file is a plain ``.npz`` read without pickle. The config must declare the
+same labels, spins, ``nside`` and ``do_cross``; spectra, beam and the parameter
+grid come from the config, so they must use the beam (and pixel window) the
+data were made with. Multipoles outside the basis range stay folded into
+``N_h`` at the fiducial used when the file was written.
+
 .. autoclass:: ALMSLike
    :no-index:
    :members:

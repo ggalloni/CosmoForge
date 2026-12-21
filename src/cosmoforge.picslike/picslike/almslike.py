@@ -26,10 +26,12 @@ modes as active pixels, and no mode removed by a mask or ``pixel_filter``.
 
 from __future__ import annotations
 
+import healpy as hp
 import numpy as np
 
-from cosmocore import cholesky_factor, cholesky_solve
+from cosmocore import cholesky_factor, cholesky_solve, mask_fingerprint
 from cosmocore.basis import ell_mode_index
+from cosmocore.spectrum_key import Slot
 
 from .base import BaseLikelihood
 
@@ -54,10 +56,24 @@ class ALMSLike(BaseLikelihood):
     ``ln L(t, g) = ln L_marginal(g) + ln L_conditional(t | g)``. Values are then
     on their own scale, not PICSLike's. See :meth:`select_modes` for the
     selector forms and :meth:`get_mode_table` for what each mode is.
+
+    :meth:`save_data` writes ``â``, ``N_h``, the offsets and the mode table to
+    an ``.npz`` file. ``alm_data=<file>`` reads them back instead of building
+    them: no maps, mask, noise covariance or basis are needed, only the
+    config's fields, spectra, beam and parameter grid.
     """
 
+    _DATA_VERSION = 1
+
     def __init__(
-        self, params=None, basis=None, *args, target=None, condition_on=None, **kwargs
+        self,
+        params=None,
+        basis=None,
+        *args,
+        target=None,
+        condition_on=None,
+        alm_data=None,
+        **kwargs,
     ) -> None:
         if basis is None:
             basis = "harmonic"
@@ -68,17 +84,25 @@ class ALMSLike(BaseLikelihood):
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
+        self._alm_file = alm_data
+        if alm_data is not None and self._injected_mask is None:
+            # The fields need a mask, but nothing read from the file depends on it.
+            npix = hp.nside2npix(self.params.nside)
+            self._injected_mask = np.ones((npix, self.params.nfields))
 
     def _invalidate_data_cache(self) -> None:
         self._alm_cache = None
         self._target_idx = None
         self._given_idx = None
         self._cond_cache = None
+        self._lambda_rows = None
 
     def _alm_data(self) -> tuple:
         """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached."""
         if getattr(self, "_alm_cache", None) is not None:
             return self._alm_cache
+        if getattr(self, "_alm_file", None) is not None:
+            return self._read_alm_data()
         bm = self.basis_manager
         if bm._V_Ninv_VT.shape[0] > self.maps1.shape[0]:
             raise ValueError(
@@ -111,12 +135,118 @@ class ALMSLike(BaseLikelihood):
         self._alm_cache = (alm1, alm2, N_h, chi2_offset, logdet_offset)
         return self._alm_cache
 
+    def _labels_and_spins(self) -> tuple[list[str], list[int]]:
+        fields = self.collection.fields
+        return [lab for f in fields for lab in f.labels], [f.spin for f in fields]
+
+    def save_data(self, path) -> None:
+        """Write ``â``, ``N_h``, the offsets and the mode table to ``path`` (.npz).
+
+        Read it back with ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
+        """
+        alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
+        if self.rank != 0:
+            return
+        labels, spins = self._labels_and_spins()
+        extra = {"alm2": alm2} if self.params.do_cross else {}
+        if getattr(self, "_alm_file", None) is None:
+            extra["mask_fingerprint"] = np.frombuffer(
+                mask_fingerprint(self.mask), dtype=np.uint8
+            )
+        np.savez(
+            path,
+            version=self._DATA_VERSION,
+            alm1=alm1,
+            N_h=N_h,
+            chi2_offset=chi2_offset,
+            logdet_offset=logdet_offset,
+            mode_table=self.get_mode_table(),
+            labels=np.asarray(labels),
+            spins=np.asarray(spins),
+            nside=self.params.nside,
+            **extra,
+        )
+
+    def _read_alm_data(self) -> tuple:
+        """Load :meth:`save_data`'s file and check it fits the config."""
+        with np.load(self._alm_file, allow_pickle=False) as f:
+            data = {k: f[k] for k in f.files}
+        if int(data["version"]) != self._DATA_VERSION:
+            raise ValueError(f"Unsupported ALMSLike data version {int(data['version'])}.")
+        labels, spins = self._labels_and_spins()
+        found = (data["labels"].tolist(), data["spins"].tolist(), int(data["nside"]))
+        if found != (labels, spins, self.params.nside):
+            raise ValueError(
+                f"{self._alm_file} holds labels, spins, nside {found}; the config "
+                f"has {(labels, spins, self.params.nside)}."
+            )
+        if self.params.do_cross != ("alm2" in data):
+            raise ValueError(f"do_cross does not match {self._alm_file}.")
+        self._file_mode_table = data["mode_table"]
+        alm1 = data["alm1"]
+        self._alm_cache = (
+            alm1,
+            data.get("alm2", alm1),
+            data["N_h"],
+            data["chi2_offset"],
+            float(data["logdet_offset"]),
+        )
+        return self._alm_cache
+
+    def _lambda_from_table(self, C_ell_dict: dict) -> np.ndarray:
+        """``Λ`` from the mode table: ``C_ℓ^{XY}`` wherever rows share ``(ℓ, m)``."""
+        table = self.get_mode_table()
+        labels, spins = self._labels_and_spins()
+        if getattr(self, "_lambda_rows", None) is None:
+            slot_of = {lab: i for i, lab in enumerate(labels)}
+            slot = np.array([slot_of[lab] for lab in table["label"]])
+            rows = {}
+            for a in range(len(labels)):
+                for b in range(len(labels)):
+                    ra, rb = np.flatnonzero(slot == a), np.flatnonzero(slot == b)
+                    where = {
+                        (e, m): j for j, e, m in zip(rb, table["ell"][rb], table["m"][rb])
+                    }
+                    pairs = [
+                        (i, where[e, m])
+                        for i, e, m in zip(ra, table["ell"][ra], table["m"][ra])
+                        if (e, m) in where
+                    ]
+                    rows[a, b] = np.array(pairs, dtype=int).reshape(-1, 2)
+            self._lambda_rows = rows
+        offsets = np.cumsum([0] + [2 if s == 2 else 1 for s in spins])
+        Lambda = np.zeros((len(table), len(table)))
+        ell_max = table["ell"].max()
+        for key, C_ell in C_ell_dict.items():
+            if hasattr(key, "kind"):
+                si, sj = key.kind.slots
+                if key.comp_i == key.comp_j and (si, sj) == (Slot.C, Slot.G):
+                    continue  # the basis reads only GC for an auto pair
+                a = offsets[key.comp_i] + (si is Slot.C)
+                b = offsets[key.comp_j] + (sj is Slot.C)
+                # V's sign convention makes the T x (E, B) blocks -C_ell.
+                sign = -1.0 if spins[key.comp_i] != spins[key.comp_j] else 1.0
+            else:
+                a, b, sign = offsets[key[0]], offsets[key[1]], 1.0
+            if len(C_ell) <= ell_max:
+                raise ValueError(
+                    f"Spectra stop at ell={len(C_ell) - 1}; the data need {ell_max}."
+                )
+            ij = self._lambda_rows[a, b]
+            values = sign * np.asarray(C_ell)[table["ell"][ij[:, 0]]]
+            Lambda[ij[:, 0], ij[:, 1]] = values
+            Lambda[ij[:, 1], ij[:, 0]] = values
+        return Lambda
+
     def get_mode_table(self) -> np.ndarray:
         """One record per row of ``â``: its config ``label``, ``ell`` and ``m``.
 
         ``m < 0`` marks the sine row of ``|m|``. Labels are the config's
         ``labels`` (``"T"``, or ``"E"`` and ``"B"`` for a spin-2 field).
         """
+        if getattr(self, "_alm_file", None) is not None:
+            self._alm_data()
+            return self._file_mode_table
         bm = self.basis_manager
         width = max(len(lab) for f in self.collection.fields for lab in f.labels)
         table = np.zeros(
@@ -195,6 +325,21 @@ class ALMSLike(BaseLikelihood):
             self._given_idx = self._select_given(self._target_idx)
         super().compute()
 
+    def run(self):
+        """Run the analysis; with ``alm_data`` only the theory side is set up."""
+        if self._alm_file is None:
+            return super().run()
+        self.setup_parameter_grid()
+        if self.rank == 0:
+            self.setup_fields()
+            self.setup_cls(lmax=self.lmax_signal)
+            self.setup_beams(lmax=self.lmax_signal)
+        if self.size > 1:
+            self.params = self.comm.bcast(self.params, root=0)
+            self.collection = self.comm.bcast(self.collection, root=0)
+        self.compute()  # every rank reads the file itself
+        self.comm.Barrier()
+
     def _select_given(self, t: np.ndarray) -> np.ndarray:
         """Modes of ``condition_on``, refused when they overlap the target ``t``."""
         g = self.select_modes(self._condition_on)
@@ -213,7 +358,11 @@ class ALMSLike(BaseLikelihood):
     def _compute_likelihood_point(self, param_point: tuple) -> tuple:
         """``χ²`` and ``ln L`` through ``â`` and ``Λ + N_h``: pixel scale, or marginal."""
         alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
-        Lambda = self.basis_manager._build_lambda_matrix(self._point_c_ell(param_point))
+        C_ell = self._point_c_ell(param_point)
+        if getattr(self, "_alm_file", None) is not None:
+            Lambda = self._lambda_from_table(C_ell)
+        else:
+            Lambda = self.basis_manager._build_lambda_matrix(C_ell)
         if self._target is not None:
             if getattr(self, "_target_idx", None) is None:
                 self._target_idx = self.select_modes(self._target)

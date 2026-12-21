@@ -42,6 +42,14 @@ Unreleased
 
 **Added:**
 
+* ``ALMSLike.save_data(path)`` writes the compressed data (``â``, ``N_h``,
+  the spectrum-independent offsets and the mode table) to an ``.npz`` file,
+  and ``ALMSLike(params, alm_data=path)`` reads them back: no maps, mask,
+  noise covariance or basis are built, only the config's fields, spectra,
+  beam and parameter grid. Full, marginal and conditional likelihoods match
+  the run that wrote the file. Labels, spins, ``nside`` and ``do_cross`` must
+  match the file. Multipoles outside the basis range stay folded into
+  ``N_h`` at the fiducial used when the file was written (ADR-0021).
 * ``ALMSLike(target=..., condition_on=...)``: the conditional likelihood of
   the ``target`` modes given the observed ``condition_on`` modes, through the
   Schur complement (ADR-0021 update). Modes in neither set are integrated out,

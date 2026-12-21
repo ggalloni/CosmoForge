@@ -259,3 +259,83 @@ def test_conditional_refuses(tqu_cfg, kwargs, match):
 def test_run_refuses_overlapping_conditioning_before_scanning(tqu_cfg):
     with pytest.raises(ValueError, match="common"):
         ALMSLike(tqu_cfg, target="B", condition_on=["E", "B"]).run()
+
+
+def _load(cfg, path, **kwargs):
+    """ALMSLike read from ``path``: only the theory side is set up."""
+    like = ALMSLike(params=cfg, alm_data=path, **kwargs)
+    like.setup_parameter_grid()
+    like.setup_fields()
+    like.setup_cls(lmax=like.lmax_signal)
+    like.setup_beams(lmax=like.lmax_signal)
+    return like
+
+
+@pytest.mark.parametrize("eb", [False, True])
+def test_lambda_from_mode_table_matches_basis(tqu_cfg, eb):
+    like = _setup(ALMSLike, tqu_cfg)
+    if eb:
+        _with_eb(like)
+    for point in like.parameter_grid.grid_points:
+        c_ell = like._point_c_ell(point)
+        np.testing.assert_array_equal(
+            like._lambda_from_table(c_ell),
+            like.basis_manager._build_lambda_matrix(c_ell),
+        )
+
+
+@pytest.mark.parametrize("do_cross", [False, True])
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"target": "B"}, {"target": "B", "condition_on": "E"}]
+)
+def test_saved_data_reproduce_the_likelihood(tqu_cfg, tmp_path, do_cross, kwargs):
+    full = _setup(ALMSLike, tqu_cfg, **kwargs)
+    if do_cross:
+        rng = np.random.default_rng(20261221)
+        full.params.do_cross = True
+        full.maps2 = full.maps1 + 0.01 * rng.standard_normal(full.maps1.shape)
+        full._invalidate_data_cache()
+    full.save_data(tmp_path / "alm.npz")
+    loaded = _load(dict(tqu_cfg, do_cross=do_cross), tmp_path / "alm.npz", **kwargs)
+    np.testing.assert_array_equal(loaded.get_mode_table(), full.get_mode_table())
+    for point in full.parameter_grid.grid_points:
+        np.testing.assert_allclose(
+            loaded._compute_likelihood_point(point),
+            full._compute_likelihood_point(point),
+            rtol=1e-12,
+        )
+
+
+def test_run_from_saved_data(tqu_cfg, tmp_path):
+    full = ALMSLike(params=tqu_cfg)
+    full.run()
+    full.save_data(tmp_path / "alm.npz")
+    loaded = ALMSLike(
+        params=dict(tqu_cfg, maskfile="missing.fits"), alm_data=tmp_path / "alm.npz"
+    )
+    loaded.run()
+    np.testing.assert_allclose(
+        loaded.get_log_likelihood(), full.get_log_likelihood(), rtol=1e-12
+    )
+
+
+def test_saved_data_refuse_a_different_config(tqu_cfg, tmp_path):
+    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.npz")
+    with pytest.raises(ValueError, match="do_cross"):
+        _load(dict(tqu_cfg, do_cross=True), tmp_path / "alm.npz")._alm_data()
+
+
+def test_saved_temperature_only_data(config_resolver, tqu_cfg, tmp_path):
+    with open(config_resolver("tests/data/nside4/T/fast_config.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    cfg["lmax"] = 8
+    cfg["beam_file"] = tqu_cfg["beam_file"]  # T config's beam path is not resolved
+    full = _setup(ALMSLike, cfg)
+    full.save_data(tmp_path / "alm.npz")
+    loaded = _load(cfg, tmp_path / "alm.npz")
+    for point in full.parameter_grid.grid_points:
+        np.testing.assert_allclose(
+            loaded._compute_likelihood_point(point),
+            full._compute_likelihood_point(point),
+            rtol=1e-12,
+        )

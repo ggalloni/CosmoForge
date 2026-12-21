@@ -79,3 +79,16 @@ numbers, so a grid that moves `Λ_gg` (tensor EE when r varies, or EB ≠ 0
 coupling the sets) stays exact and only loses the speed-up. Tests pin
 `ln L_marginal(g) + ln L_conditional(t | g) = ln L_joint` for label, ℓ-range and
 arbitrary-index partitions, auto and cross, with and without EB.
+
+## Update (2026-12-21): saved compressed data
+
+`ALMSLike.save_data(path)` writes `â`, `N_h`, the offsets and the mode table to
+an `.npz` file (no pickle), and `ALMSLike(alm_data=path)` reads them back
+without maps, mask, noise or basis. The reader builds `Λ` from the mode table,
+`Λ_ij = ±C_ℓ^{XY}` where rows `i`, `j` share `(ℓ, m)`, with the minus sign on
+T × (E, B) pairs that `V`'s convention imposes, instead of rebuilding the
+basis, because the basis needs `N⁻¹`, which is exactly the cost being saved. A
+test pins this `Λ` equal to the basis's, with and without EB. Spectra, beam
+and grid still come from the config: the file is data, not theory.
+Multipoles outside the basis range stay frozen in `N_h` at the writer's
+fiducial.
