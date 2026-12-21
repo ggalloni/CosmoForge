@@ -20,7 +20,7 @@ agent-facing convention that governs when an ADR should be written.
 - [ADR-0018 — Auto basis is the true default; `compression=` → `basis=`](0018-auto-basis-default-and-kwarg-rename.md). Realises ADR-0003's auto default at the orchestration layer; renames the constructor kwarg; establishes the post-1.0 deprecation-shim policy (retires ADR-0002/0013 no-shim precedent).
 
 ### Systematics and foregrounds
-- [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t] + u`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` deferred.
+- [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` deferred.
 
 ### Numerical stability and linear algebra
 - [ADR-0001 — Stable SMW form](0001-stable-smw-form.md). `M (I + ΛM)⁻¹` replaces the unstable subtractive form `M − M K⁻¹ M` for the projected inverse at high SNR.

@@ -28,21 +28,23 @@ and what it ships to let a user check a systematic of their own.
 The data are modelled as
 
 ```
-d = F [ A(β) (s(θ) + f) + B(β) n + t(β) ] + u,      u ~ N(0, Σ(β))
+d = F [ A(β) (s(θ) + f) + B(β) n + t(β) + u ],      u ~ N(0, Σ(β))
 
 ⟨d⟩    = F t(β)
-Cov(d) = F [ A (S(θ) + S_f) Aᵀ + B N Bᵀ ] Fᵀ + Σ(β)
+Cov(d) = F [ A (S(θ) + S_f) Aᵀ + B N Bᵀ + Σ(β) ] Fᵀ
 ```
 
 with θ the cosmological (or bandpower) parameters and β the systematic
-parameters.
+parameters. Every term sits inside the filter: `noise_cov` is restricted by
+`F` like the maps (unless declared `noise_prefiltered`), so whatever is added
+to it is filtered too.
 
 | Term | What it is | Examples | Existing input |
 |---|---|---|---|
 | `F` | the filter the maps went through | scan polynomial, deprojection, hits weighting | `pixel_filter` (ADR-0020) |
 | `t(β)` | fixed additive pattern | sidelobes, ground pickup, mean foreground residual | flat prior on its amplitude: `pixel_filter=Filter.from_deprojection(T)` (exact REML, ADR-0020); Gaussian prior: `noise_cov + T Σ_α Tᵀ`; exactly known: subtract it from the maps |
 | `A(β)` | linear operator on the sky signal | gain, global angle, T→P leakage, beam, pointing, spin flip | isotropic: a spectrum transform (`beam`, per-point spectra in `ParameterGrid`); anisotropic: **no input yet** (deferred `signal_operator`, decision 4) |
-| `f`, `S_f` | foreground sky | dust, synchrotron residual | fixed map: as `t`; Gaussian with known covariance: `noise_cov + S_f` |
+| `f`, `S_f` | foreground sky | dust, synchrotron residual | at fixed β, a fixed map enters as the pattern `A f` (as `t`); a Gaussian foreground with known covariance as `noise_cov + A S_f Aᵀ` |
 | `B(β)` | linear operator on the noise | noise-level miscalibration, correlated readout | `noise_cov = B N Bᵀ` |
 | `u` | random additive systematic | random pickup with a known covariance | `noise_cov + Σ` |
 
@@ -62,16 +64,22 @@ time, β is random.
 **Multi-frequency analyses sit upstream of this model.** Parametric component
 separation (Stompor et al. 2009, MNRAS 392, 216, arXiv:0804.2645) and
 frequency-dependent instrument models (Vergès, Errard & Stompor 2021,
-arXiv:2009.07814) write `d_ν = M_ν(β_inst) A_ν(β_fg) s + n_ν`. A map combined
-with **fixed** weights `w_ν` reduces to this model with
-`A_eff = Σ_ν w_ν M_ν`, `t_eff = Σ_ν w_ν t_ν` and `N_eff = W N Wᵀ` (anisotropic
-for pixel- or needlet-dependent weights, and to be built explicitly).
+arXiv:2009.07814) write `d_ν = M_ν(β_inst) Σ_c a_νc(β_fg) s_c + n_ν`, with
+`a_νc` the mixing matrix over components `c`. A map combined with **fixed**
+weights `w_ν` reduces to this model: with the CMB in thermodynamic units
+(`a_ν,cmb = 1`), the CMB response is `A_eff = Σ_ν w_ν M_ν`; the foregrounds
+leave the residual `Σ_ν w_ν M_ν Σ_{c≠cmb} a_νc s_c`, an `f` (or a `t` once
+fixed); patterns combine as `t_eff = Σ_ν w_ν t_ν`; and the noise as
+`N_eff = W N Wᵀ` (anisotropic for pixel- or needlet-dependent weights, and to
+be built explicitly).
 
 ### 2. What the model guarantees, and when
 
 If the systematics can be written in this form with fixed operators, the QML
 estimate is **unbiased**, and it is **optimal** when the data are Gaussian and
-the fiducial is right. The pixel likelihood is exact under the same
+the fiducial is right. Optimality holds for the auto (or full joint) QML; the
+cross-only estimator of `do_cross=True` drops the auto quadratics and is not
+minimum-variance even then. The pixel likelihood is exact under the same
 conditions. Three conditions carry the weight:
 
 1. **The model has to be right.** QML is unbiased at any fiducial, because
@@ -87,8 +95,11 @@ conditions. Three conditions carry the weight:
    needs fourth moments, hence simulations.
 
 QML needs, in addition, a covariance **linear in the estimated parameters**.
-Bandpowers satisfy it; a global angle and a gain become linear through
-`(cos 4α, sin 4α)` and `g²`.
+Bandpowers satisfy it; a gain becomes linear through `g²`. A global angle
+becomes linear through `(cos 4α, sin 4α)` in the polarisation blocks, plus
+`(cos 2α, sin 2α)` in TE/TB for a TQU analysis; QML then estimates those
+coefficients as free amplitudes, and inferring α from them is a separate
+constrained step.
 
 **Outside the model, by construction:**
 - systematics non-linear in the signal (detector non-linearity);
@@ -162,7 +173,9 @@ systematic; comparing the two shows how much a mis-specified analysis
 under-reports its own error bar. For parameters, with `J = ∂C_b/∂θ`:
 `δθ = (Jᵀ F J)⁻¹ Jᵀ F ΔĈ`, and the same projector maps `Cov(Ĉ)` to
 `Cov(θ̂)`. An operator on the signal enters through `ΔC = A S Aᵀ − S` with the
-fiducial `S`; the error made by using the fiducial is second order. A
+fiducial `S`; the error made by using the fiducial is `(A δS Aᵀ − δS)` with
+`δS = S_true − S`, second order only when both the systematic and the
+fiducial mismatch are small (for a gain `1 + ε` it is `(2ε + ε²) δS`). A
 mis-modelled noise enters as `ΔC = N_true − N`.
 
 ### 4. Deferred, with the reason
@@ -172,8 +185,9 @@ mis-modelled noise enters as `ΔC = N_true − N`.
   distinct from `pixel_filter` (which acts on signal and noise together).
   Needs its own ADR; pixel basis first.
 - **Exact asymptotic parameter shift in `PICSLike`**: the minimum over the grid
-  of `tr(C(θ)⁻¹ C_v) + ln det C(θ)`, one evaluation per point with `ddᵀ`
-  replaced by `C_v`. Waits for the likelihood base refactor to settle.
+  of `tr(C(θ)⁻¹ M) + ln det C(θ)`, one evaluation per point with `ddᵀ`
+  replaced by its expectation `M = C_v + t tᵀ` (the pattern's outer product
+  included, so an unremoved pattern still shifts the minimum). Waits for the likelihood base refactor to settle.
 - **Non-Gaussian systematics**: their variance needs simulations; nothing to
   build until a user brings one.
 

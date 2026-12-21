@@ -58,11 +58,11 @@ in issue titles, plans, hypotheses, and test names. Do not paraphrase.
 
 ## Systematics (ADR 0022)
 
-- **Data model** — `d = F[A(β)(s + f) + B(β)n + t(β)] + u`: the one form every systematic and foreground is placed in. A concept, not a class: each term maps onto an existing input, and "can CosmoForge handle X?" means "which term is X?". _Avoid_: systematics framework, systematics object.
+- **Data model** — `d = F[A(β)(s + f) + B(β)n + t(β) + u]`: the one form every systematic and foreground is placed in. A concept, not a class: each term maps onto an existing input, and "can CosmoForge handle X?" means "which term is X?". _Avoid_: systematics framework, systematics object.
 - **Additive pattern** `t` — A fixed map added to the data (sidelobe pickup, mean foreground residual). Its amplitude is subtracted when known, given a Gaussian prior through `noise_cov`, or given a flat prior by deprojection (ADR 0020). _Avoid_: offset, contamination.
 - **Signal operator** `A` — A linear operator acting on the sky signal only (gain, polarisation angle, T→P leakage, beam, pointing). Distinct from a **Filter**, which acts on signal and noise together. Isotropic ones are spectrum transforms; anisotropic ones have no input yet.
 - **Noise operator** `B` — A linear operator acting on the noise only; it enters as `noise_cov = B N Bᵀ`.
-- **Random additive systematic** `u` — A zero-mean additive term with known covariance `Σ`; it enters as `noise_cov + Σ`.
+- **Random additive systematic** `u` — A zero-mean additive term with known covariance `Σ`, inside the filter like the noise; it enters as `noise_cov + Σ`.
 - **Systematic parameter** β — What the systematic depends on. Either a fixed unknown constant (a nuisance parameter) or drawn per detector or scan (hierarchical, making the data a mixture). _Avoid_: nuisance (as a synonym; a nuisance parameter is one kind of β).
 - **Map set** — One of the two inputs of a cross-spectrum, `maps1`/`noise_cov1` or `maps2`/`noise_cov2`, selected by `MapSet.ONE` / `MapSet.TWO`. Not a set of simulations. _Avoid_: leg, split.
 - **QML kernel** `E_b` — The matrix whose quadratic form in the analysis-space data is the raw bandpower, `y_b = z₁ᵀ E_b z₂`; it is `½ P_b` there, and `2 tr(E_b K E_b' K) = F_bb'`.
