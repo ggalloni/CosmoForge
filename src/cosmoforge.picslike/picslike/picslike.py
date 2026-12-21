@@ -532,6 +532,13 @@ class PICSLike(Core, MPISharedMemoryMixin):
             local_chi2_values[i] = chi2
             local_log_likelihood[i] = log_like
 
+        # Checked on every rank so all of them raise together.
+        if not any(self.comm.allgather(bool(np.isfinite(local_log_likelihood).any()))):
+            raise ValueError(
+                "Covariance is not positive definite at any grid point; "
+                "no likelihood value could be computed."
+            )
+
         # Gather results from all processes for this simulation
         all_chi2 = self.comm.gather(local_chi2_values, root=0)
         all_log_like = self.comm.gather(local_log_likelihood, root=0)
@@ -540,11 +547,6 @@ class PICSLike(Core, MPISharedMemoryMixin):
             # Combine results from all processes for this simulation
             combined_chi2 = self.parameter_grid._collect_from_processes(all_chi2)
             combined_log_like = self.parameter_grid._collect_from_processes(all_log_like)
-            if not np.isfinite(combined_log_like).any():
-                raise ValueError(
-                    "Covariance is not positive definite at any grid point; "
-                    "no likelihood value could be computed."
-                )
 
             # Create LikelihoodResult for this simulation
             for i in range(n_sims):
