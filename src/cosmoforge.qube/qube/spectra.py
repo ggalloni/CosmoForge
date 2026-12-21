@@ -358,7 +358,16 @@ class Spectra(Core, MPISharedMemoryMixin):
                     "derivatives cannot be rebuilt; drop the request or build "
                     "the Fisher with this filter."
                 )
-            self.pixel_filter = fisher.pixel_filter
+            # And for the signal operator (ADR-0023).
+            if self.signal_operator is not None and (
+                fisher.signal_operator is None
+                or not np.array_equal(self.signal_operator, fisher.signal_operator)
+            ):
+                raise ValueError(
+                    "signal_operator= conflicts with the supplied fisher=, which "
+                    "was computed with a different operator (or none). Drop the "
+                    "request or build the Fisher with this operator."
+                )
             self.noise_prefiltered = fisher.noise_prefiltered
             self.fisher_instance = fisher
             # Reuse already computed components from Fisher
@@ -437,6 +446,8 @@ class Spectra(Core, MPISharedMemoryMixin):
             "bins",
             "beam_smoothing",
             "basis_manager",
+            "pixel_filter",
+            "signal_operator",
         ]
         for attr in attrs:
             val = getattr(self.fisher_instance, attr, None)
@@ -550,6 +561,7 @@ class Spectra(Core, MPISharedMemoryMixin):
             fiducial_cls=self._injected_fiducial_cls,
             beam=self._injected_beam,
             pixel_filter=self.pixel_filter,
+            signal_operator=self.signal_operator,
             noise_prefiltered=self.noise_prefiltered,
         )
         # Pin the internal Fisher to this Spectra's resolved ceiling. Without

@@ -494,8 +494,8 @@ class ComputationBasis(ABC):
         f = self._pixel_filter
         hb = self._harmonic_basis
         V = hb._V @ f.W
-        if not f.is_projector:
-            V *= f.sigma[None, :]
+        if f.scaling is not None:
+            V *= f.scaling
         hb._V = np.ascontiguousarray(V)
         # The per-component blocks still have n-column geometry and no longer
         # line up with V'; drop them so a stale read fails loudly.

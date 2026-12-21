@@ -230,3 +230,34 @@ def test_filtered_paths_agree_under_mpi(comm, local_path, config_resolver):
         np.testing.assert_allclose(
             y_pix, y_trad, rtol=0, atol=1e-10 * np.abs(y_trad).max()
         )
+
+
+def test_signal_operator_paths_agree_under_mpi(comm, local_path, config_resolver):
+    """The operator is given on rank 0 only; workers get the shared copy (ADR-0023).
+
+    A square operator on a full-sky run is also a wide one, so the traditional
+    and pixel paths cover both the source geometry and the basis re-attachment.
+    """
+    mask = _qu_mask(local_path)
+    n = int(mask.sum())
+    A = np.eye(n) + 1e-3 * np.random.default_rng(7).standard_normal((n, n))
+    results = []
+    for basis in (False, {"method": "pixel"}):
+        config_file = config_resolver("tests/data/nside4/QU/config.yaml")
+        operator = A if comm.Get_rank() == 0 else None
+        kwargs = {"basis": basis, "mask": mask, "signal_operator": operator}
+        fisher = Fisher(config_file, **kwargs)
+        fisher.run()
+        # Handed over, and through the Fisher that Spectra builds itself.
+        for qml in (Spectra(config_file, fisher=fisher), Spectra(config_file, **kwargs)):
+            qml.run()
+            np.testing.assert_array_equal(qml.signal_operator, A)
+            results.append((fisher.fisher, qml.qml_results))
+        os.unlink(config_file)
+
+    if comm.Get_rank() == 0:
+        F, y = results[0]
+        sigma = np.sqrt(np.diag(F))
+        for F_other, y_other in results[1:]:
+            assert np.max(np.abs(F - F_other) / np.outer(sigma, sigma)) < 1e-8
+            assert np.max(np.abs(y - y_other) / sigma) < 1e-8

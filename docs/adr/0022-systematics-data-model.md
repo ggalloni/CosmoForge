@@ -215,3 +215,9 @@ mis-modelled noise enters as `ΔC = N_true − N`.
   cosmocore.
 - The accessors become public surface of `Fisher` and follow the deprecation
   policy of ADR-0018.
+
+## Update (2026-12-21)
+
+[ADR-0023](0023-signal-operator.md) builds the `signal_operator=A` deferred in
+decision 4, on every basis. The "no input yet" in the table of decision 1 and
+the "pixel basis first" of decision 4 are superseded by it.

@@ -42,6 +42,16 @@ Unreleased
 
 **Added:**
 
+* ``signal_operator=`` on ``Fisher``, ``Spectra``, ``PICSLike`` and
+  ``ALMSLike``: a known linear operator ``A`` on the sky signal, such as a gain,
+  polarisation angle or T→P leakage that varies over the sky, or an asymmetric
+  beam (ADR-0023). The covariance becomes ``A S Aᵀ + N`` and the derivatives
+  ``A P_b Aᵀ``; maps and noise are used as handed. ``A`` acts after the beam and
+  before ``pixel_filter``. It has one row per active pixel; its columns are the
+  active pixels, or full-sky maps at any ``nside_src >= nside`` for operators
+  that read outside the mask. Refused with ``compress=True``, ``epsilon`` and
+  ``mode_fraction``.
+
 * ``ALMSLike.save_data(path)`` writes the compressed data (``â``, ``N_h``,
   the spectrum-independent offsets and the mode table) to a FITS file,
   and ``ALMSLike(params, alm_data=path)`` reads them back: no maps, mask,
@@ -50,6 +60,9 @@ Unreleased
   the run that wrote the file. Labels, spins, ``nside`` and ``do_cross`` must
   match the file. Multipoles outside the basis range stay folded into
   ``N_h`` at the fiducial used when the file was written (ADR-0021).
+  ``pixel_filter`` and ``signal_operator`` are already inside the saved data,
+  so passing either with ``alm_data`` is refused; the ``SIGNALOP`` header key
+  says whether an operator was applied.
 * ``cosmocore.basis`` converts between the harmonic basis's real alm and
   healpy's complex ``a_ℓm``: ``real_alm_to_healpy`` / ``healpy_to_real_alm``
   for alm, ``real_cov_to_healpy`` / ``healpy_cov_to_real`` for the covariance
@@ -111,6 +124,10 @@ Unreleased
   or ``maps2``/``noise_cov2`` input of a cross-spectrum.
 
 **Fixed:**
+
+* ``Spectra(pixel_filter=...)`` without ``fisher=`` under MPI, with the filter
+  passed on rank 0 only: the other ranks now get it from the internal Fisher.
+  They used to run without the filter.
 
 * ``PICSLike.compute()`` no longer loses the whole grid when the total
   covariance at one parameter point is not positive definite (e.g. a negative

@@ -10,9 +10,9 @@ CosmoForge has no function per systematic. It has one data model,
 and every term of it maps onto an input you already have: the filter ``F`` is
 ``pixel_filter=``, a fixed pattern ``t`` with a flat prior on its amplitude is
 ``Filter.from_deprojection(T)``, a random additive systematic ``u`` goes into
-``noise_cov``, an isotropic operator on the signal is a spectrum transform. The
-model, the conditions under which QML stays unbiased and optimal, and what lies
-outside it are recorded in ADR-0022 under ``docs/adr/``.
+``noise_cov``, an isotropic operator on the signal is a spectrum transform, an
+anisotropic one is ``signal_operator=`` (below). The model, the conditions under
+which QML stays unbiased and optimal, and what lies outside it are recorded in ADR-0022 under ``docs/adr/``.
 
 What the library gives you instead of a bias tool is the estimator itself, so
 that the impact of *your* systematic is a few lines of numpy. This page shows
@@ -97,6 +97,80 @@ code, binned like the bandpowers), the same Gaussian bandpower likelihood gives
    cov_theta_true = A @ cov_true @ A.T
    cov_theta_believed = np.linalg.inv(J.T @ F @ J)
 
+An operator on the signal
+-------------------------
+
+The recipe above measures what an ignored gain, polarisation angle or T→P
+leakage does to your bandpowers. To put a known one *into the model*, with a
+value per pixel, pass it as a matrix ``A`` with one row per active pixel (same
+order as ``noise_cov1``):
+
+.. code-block:: python
+
+   import numpy as np
+
+   # Per-pixel gain g, angle psi (radians) and T→Q/U leakage on [T | Q | U],
+   # all on the same n active pixels.
+   c, s = np.diag(g * np.cos(2 * psi)), np.diag(g * np.sin(2 * psi))
+   zero = np.zeros((n, n))
+   A = np.block([
+       [np.diag(g),   zero, zero],
+       [np.diag(l_q), c,    s],
+       [np.diag(l_u), -s,   c],
+   ])
+
+   fisher = Fisher("config.yaml", basis="harmonic", signal_operator=A)
+   fisher.run()
+   spectra = Spectra("config.yaml", fisher=fisher)
+   spectra.run()
+
+The covariance becomes ``A S Aᵀ + N`` and the derivatives ``A P_b Aᵀ``. Maps and
+noise stay as they are; do not correct them. The sign of ``s`` follows your
+angle convention.
+
+**Order.** The signal in the data is ``F A (beam · s)``: the circular beam and
+pixel window stay in the spectra, ``A`` acts on the smoothed sky, and
+``pixel_filter`` acts last. To put the whole beam into ``A``, configure a unit
+beam, or it is applied twice.
+
+**Reading outside the mask.** ``A`` can also have the full sky as columns:
+``[T | Q | U]`` maps at any ``nside_src >= nside``, in the ``ordering`` of the
+config. An asymmetric beam then sees the sky beyond the mask edge. Use
+``basis="harmonic"``: the other paths build the signal covariance on every
+source pixel.
+
+**Unknown parameters.** If ``A`` depends on a parameter β, run ``PICSLike`` once
+per value. The results are directly comparable:
+
+.. code-block:: python
+
+   lnL = []
+   for beta in betas:
+       like = PICSLike("config.yaml", signal_operator=build_operator(beta))
+       like.run()
+       lnL.append(like.get_log_likelihood())
+
+Add the log-prior on β, then marginalise over it. Do not scan β with
+``ALMSLike(target=...)``, whose compressed data depend on ``A``.
+
+**The inverse recipe.** With ``do_cross``, one ``A`` acts on both map sets. If
+they have different, invertible ones, drop the kwarg and transform the inputs of
+each set instead, which is exactly equivalent:
+
+.. code-block:: python
+
+   A1inv = np.linalg.inv(A1)
+   N1 = A1inv @ noise_cov1 @ A1inv.T
+   N1 = 0.5 * (N1 + N1.T)
+   d1 = A1inv @ maps1                    # and the same for set 2
+
+Always transform the maps **and** the noise. In a likelihood scan over β this
+form also needs ``- np.linalg.slogdet(A)[1]``; the kwarg does not.
+
+``compress=True`` and pixel compression (``epsilon``, ``mode_fraction``) are
+refused with ``signal_operator``. T→P leakage needs T among the fields. The
+reasons are in ADR-0023.
+
 Limits
 ------
 
@@ -115,9 +189,8 @@ Limits
 * Harmonic m-block compression (``compress=True``) is refused by the
   accessors: its ``K`` is an approximation that is not the covariance of the
   weighted data on a masked sky.
-* An anisotropic operator on the signal enters only through ``dC = A S Aᵀ − S``
-  here. Building it into the model is the deferred ``signal_operator`` of
-  ADR-0022.
 
 The test ``src/cosmoforge.qube/tests/test_qml_accessors.py`` checks this recipe
-against 20000 simulations with an injected pattern and random systematic.
+against 20000 simulations with an injected pattern and random systematic. The
+``test_signal_operator.py`` files of ``qube`` and ``picslike`` check the
+operator against dense algebra.

@@ -24,7 +24,8 @@ agent-facing convention that governs when an ADR should be written.
 - [ADR-0021 — Likelihoods are modules on a shared base; the alm likelihood refuses a singular M](0021-likelihoods-as-modules-on-a-shared-base.md). `BaseLikelihood` owns the grid/MPI/I/O workflow; `PICSLike` and `ALMSLike` are modules of `picslike`. `ALMSLike` raises when `V N⁻¹ Vᵀ` is singular instead of truncating, and reproduces PICSLike's `χ²` and `ln L` exactly.
 
 ### Systematics and foregrounds
-- [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` deferred.
+- [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` followed in ADR-0023.
+- [ADR-0023 — `signal_operator`, a pixel-space operator on the signal](0023-signal-operator.md). A known `A` (varying gain, angle, T→P leakage, asymmetric beam) enters as `A S Aᵀ` and `A P_b Aᵀ`, after the beam and before the filter, exact on the harmonic basis too. Square on the active pixels, or wide to read outside the mask. The equivalent `A⁻¹` recipe stays documented.
 
 ### Numerical stability and linear algebra
 - [ADR-0001 — Stable SMW form](0001-stable-smw-form.md). `M (I + ΛM)⁻¹` replaces the unstable subtractive form `M − M K⁻¹ M` for the projected inverse at high SNR.
@@ -58,7 +59,7 @@ agent-facing convention that governs when an ADR should be written.
 
 | Status | ADRs |
 |---|---|
-| Accepted | 0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0020, 0022 |
+| Accepted | 0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0020, 0022, 0023 |
 | Proposed / deferred | 0010, 0019 |
 | Superseded | — |
 
@@ -66,7 +67,7 @@ No supersession chains in place; all current ADRs are additive.
 
 ## Adding a new ADR
 
-Next free number is **0021**. Use the pattern `NNNN-kebab-title.md`.
+Next free number is **0024**. Use the pattern `NNNN-kebab-title.md`.
 
 1. First line: `# ADR-NNNN: {title}`.
 2. Sections: **Status** (Accepted / Proposed / Superseded; date and merge target if known), **Context**, **Decision**, **Consequences**. Optional: **References**, **Validation**, **See also** (related memory files and code paths).

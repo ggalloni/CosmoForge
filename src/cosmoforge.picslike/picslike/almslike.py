@@ -69,7 +69,9 @@ class ALMSLike(BaseLikelihood):
     :meth:`save_data` writes ``â``, ``N_h``, the offsets and the mode table to
     a FITS file. ``alm_data=<file>`` reads them back instead of building
     them: no maps, mask, noise covariance or basis are needed, only the
-    config's fields, spectra, beam and parameter grid.
+    config's fields, spectra, beam and parameter grid. A ``pixel_filter`` or
+    ``signal_operator`` is already inside the saved data, so neither can be
+    given again.
     """
 
     _DATA_VERSION = 1
@@ -93,6 +95,13 @@ class ALMSLike(BaseLikelihood):
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
+        if alm_data is not None and not (
+            self.signal_operator is None and self.pixel_filter is None
+        ):
+            raise ValueError(
+                "signal_operator and pixel_filter cannot be used with alm_data: the "
+                "saved data already contain the ones of the run that wrote them."
+            )
         self._alm_file = alm_data
         if alm_data is not None and self._injected_mask is None:
             # The fields need a mask, but nothing read from the file depends on it.
@@ -166,8 +175,10 @@ class ALMSLike(BaseLikelihood):
         if getattr(self, "_alm_file", None) is None:
             bm = self.basis_manager
             layout = (bm._lmin_smw, bm._lmax_smw, bm._lmin_signal, bm.lmax_signal)
+            has_operator = self.signal_operator is not None
         else:
             layout = self._file_layout
+            has_operator = self._file_has_operator
         head = fits.Header()
         head["CFVERS"] = (self._DATA_VERSION, "ALMSLike data format version")
         head["NSIDE"] = self.params.nside
@@ -175,6 +186,7 @@ class ALMSLike(BaseLikelihood):
         head["LABELS"] = ",".join(labels)
         head["SPINS"] = ",".join(map(str, spins))
         head["LOGDETOF"] = (logdet_offset, "ln|N| + ln|M|, spectrum independent")
+        head["SIGNALOP"] = (has_operator, "signal_operator is inside ALM1 and N_H")
         head["LMIN"], head["LMAX"] = (
             (int(layout[0]), "basis lmin"),
             (int(layout[1]), "basis lmax"),
@@ -228,6 +240,8 @@ class ALMSLike(BaseLikelihood):
                     f"{self._alm_file} holds {alm1.shape[1]} simulations; the config "
                     f"has nsims={self.params.nsims}."
                 )
+            # Files written before the operator existed have no such key.
+            self._file_has_operator = head.get("SIGNALOP", False)
             self._file_layout = (
                 head["LMIN"],
                 head["LMAX"],
