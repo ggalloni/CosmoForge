@@ -48,6 +48,41 @@ Labels are the config's ``labels``; ``get_mode_table()`` lists the label,
 ``ell`` and ``m`` of every mode. Only multipoles the basis keeps can be
 selected. Marginal and conditional values are on their own scale, not PICSLike's.
 
+Saving and reloading the compressed data
+----------------------------------------
+
+The costly step is the compression (``N⁻¹`` and ``V N⁻¹ Vᵀ``). Do it once and
+save the result; later runs read it back and rebuild only ``Λ(θ)``:
+
+.. code-block:: python
+
+   like = ALMSLike(params="config.yaml")
+   like.run()
+   like.save_data("alm.fits")  # â, N_h, offsets, mode table
+
+   again = ALMSLike(params="config.yaml", alm_data="alm.fits", target="B")
+   again.run()  # no maps, mask, noise covariance or basis
+
+The file is FITS: HDUs ``ALM1`` (and ``ALM2``), ``N_H``, ``CHI2OFF`` and
+``MODES``, with the config identity and the alm convention in the primary
+header, so it can be read outside CosmoForge (open it with ``memmap=True`` to
+read only part of ``N_H``). The config must declare the
+same labels, spins, ``nside`` and ``do_cross``; spectra, beam and the parameter
+grid come from the config, so they must use the beam (and pixel window) the
+data were made with. Multipoles outside the basis range stay folded into
+``N_h`` at the fiducial used when the file was written.
+
+In healpy's convention
+----------------------
+
+``â`` rows are real alm (``m = 0``, then a cosine and a sine row per ``|m|``),
+and the basis's E and B are minus healpy's. ``get_healpy_alm()`` returns
+complex ``a_ℓm`` per label, ready for ``hp.alm2map``; ``get_healpy_N_h()``
+returns the covariance of ``[Re a_ℓm, Im a_ℓm]``, and
+``get_healpy_N_h(complex_pair=True)`` the pair ``⟨a a*⟩``, ``⟨a a⟩`` (both are
+needed on a masked sky). The same conversions work on a saved file through
+``cosmocore.basis.real_alm_to_healpy`` and friends, given its ``MODES`` table.
+
 .. autoclass:: ALMSLike
    :no-index:
    :members:
