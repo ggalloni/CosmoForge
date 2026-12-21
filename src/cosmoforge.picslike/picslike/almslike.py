@@ -217,17 +217,29 @@ class ALMSLike(BaseLikelihood):
         offsets = np.cumsum([0] + [2 if s == 2 else 1 for s in spins])
         Lambda = np.zeros((len(table), len(table)))
         ell_max = table["ell"].max()
+        directional = {
+            (k.comp_i, k.comp_j)
+            for k in C_ell_dict
+            if hasattr(k, "kind") and k.kind.slots == (Slot.C, Slot.G)
+        }
+        fills = []
         for key, C_ell in C_ell_dict.items():
-            if hasattr(key, "kind"):
-                si, sj = key.kind.slots
-                if key.comp_i == key.comp_j and (si, sj) == (Slot.C, Slot.G):
-                    continue  # the basis reads only GC for an auto pair
-                a = offsets[key.comp_i] + (si is Slot.C)
-                b = offsets[key.comp_j] + (sj is Slot.C)
-                # V's sign convention makes the T x (E, B) blocks -C_ell.
-                sign = -1.0 if spins[key.comp_i] != spins[key.comp_j] else 1.0
-            else:
-                a, b, sign = offsets[key[0]], offsets[key[1]], 1.0
+            if not hasattr(key, "kind"):
+                fills.append((offsets[key[0]], offsets[key[1]], 1.0, C_ell))
+                continue
+            ci, cj = key.comp_i, key.comp_j
+            si, sj = key.kind.slots
+            if ci == cj and (si, sj) == (Slot.C, Slot.G):
+                continue  # the basis reads only GC for an auto pair
+            # V's sign convention makes the T x (E, B) blocks -C_ell.
+            sign = -1.0 if spins[ci] != spins[cj] else 1.0
+            fills.append(
+                (offsets[ci] + (si is Slot.C), offsets[cj] + (sj is Slot.C), sign, C_ell)
+            )
+            if ci != cj and (si, sj) == (Slot.G, Slot.C) and (ci, cj) not in directional:
+                # Symmetric spectra: (B_i, E_j) carries GC too, as in the basis.
+                fills.append((offsets[ci] + 1, offsets[cj], sign, C_ell))
+        for a, b, sign, C_ell in fills:
             if len(C_ell) <= ell_max:
                 raise ValueError(
                     f"Spectra stop at ell={len(C_ell) - 1}; the data need {ell_max}."

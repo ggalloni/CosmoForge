@@ -86,7 +86,8 @@ arbitrary-index partitions, auto and cross, with and without EB.
 an `.npz` file (no pickle), and `ALMSLike(alm_data=path)` reads them back
 without maps, mask, noise or basis. The reader builds `Λ` from the mode table,
 `Λ_ij = ±C_ℓ^{XY}` where rows `i`, `j` share `(ℓ, m)`, with the minus sign on
-T × (E, B) pairs that `V`'s convention imposes, instead of rebuilding the
+T × (E, B) pairs that `V`'s convention imposes and, for symmetric spectra, `C_EB`
+also on the (B_i, E_j) block of two spin-2 fields, as the basis does. It does this instead of rebuilding the
 basis, because the basis needs `N⁻¹`, which is exactly the cost being saved. A
 test pins this `Λ` equal to the basis's, with and without EB. Spectra, beam
 and grid still come from the config: the file is data, not theory.

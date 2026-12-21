@@ -339,3 +339,38 @@ def test_saved_temperature_only_data(config_resolver, tqu_cfg, tmp_path):
             full._compute_likelihood_point(point),
             rtol=1e-12,
         )
+
+
+@pytest.mark.parametrize("directional", [False, True])
+def test_lambda_from_mode_table_two_spin2_fields(directional):
+    """Two QU fields (the SO + LiteBIRD layout): every E/B pair, cross included."""
+    from types import SimpleNamespace
+
+    from cosmocore.basis import HarmonicBasis
+    from cosmocore.spectrum_key import SpectrumKey, SpectrumKind
+
+    rng = np.random.default_rng(43)
+    theta = tuple(rng.uniform(0.1, np.pi - 0.1, 8) for _ in range(2))
+    phi = tuple(rng.uniform(0, 2 * np.pi, 8) for _ in range(2))
+    bm = HarmonicBasis(np.eye(32) * 0.01, theta, phi, 6, spins=[2, 2])
+    bm.setup()
+
+    like = object.__new__(ALMSLike)
+    like.basis_manager, like._alm_file, like._lambda_rows = bm, None, None
+    like.collection = SimpleNamespace(
+        fields=[
+            SimpleNamespace(spin=2, labels=["E1", "B1"]),
+            SimpleNamespace(spin=2, labels=["E2", "B2"]),
+        ]
+    )
+    spins, K = (2, 2), SpectrumKind
+    kinds = [((0, 0), K.GG), ((0, 0), K.CC), ((0, 0), K.GC), ((1, 1), K.GG)]
+    kinds += [((1, 1), K.CC), ((1, 1), K.GC), ((0, 1), K.GG), ((0, 1), K.CC)]
+    kinds += [((0, 1), K.GC)] + ([((0, 1), K.CG)] if directional else [])
+    c_ell = {
+        SpectrumKey(i, j, kind, spins=spins): rng.uniform(0.5, 2.0, bm.lmax_signal + 1)
+        for (i, j), kind in kinds
+    }
+    np.testing.assert_array_equal(
+        like._lambda_from_table(c_ell), bm._build_lambda_matrix(c_ell)
+    )
