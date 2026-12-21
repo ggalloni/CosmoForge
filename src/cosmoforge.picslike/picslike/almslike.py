@@ -374,8 +374,9 @@ class ALMSLike(BaseLikelihood):
             self.setup_cls(lmax=self.lmax_signal)
             self.setup_beams(lmax=self.lmax_signal)
         if self.size > 1:
-            self.params = self.comm.bcast(self.params, root=0)
-            self.collection = self.comm.bcast(self.collection, root=0)
+            root = self.rank == 0  # workers have no collection yet
+            self.params = self.comm.bcast(self.params if root else None, root=0)
+            self.collection = self.comm.bcast(self.collection if root else None, root=0)
         self.compute()  # every rank reads the file itself
         self.comm.Barrier()
 
