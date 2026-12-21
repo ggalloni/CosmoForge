@@ -43,7 +43,6 @@ from scipy.stats import chi2, ncx2
 NSIDE = 8
 LMAX = 2 * NSIDE
 LMIN = 2
-GAL_CUT_DEG = 20.0
 BEAM_AT_LMAX = 0.1
 NOISE_MATCH_ELL = 10  # deconvolved noise N_ell equals C_ell here
 A_GRID = np.linspace(0.01, 10.0, 2000)  # wide: flat-prior truncation biases coverage
@@ -96,7 +95,8 @@ def build(args):
     npix = hp.nside2npix(NSIDE)
 
     theta, _ = hp.pix2ang(NSIDE, np.arange(npix))
-    obs = np.abs(np.pi / 2 - theta) > np.radians(GAL_CUT_DEG)
+    # >= so that --gal-cut 0 keeps the equator ring: full sky
+    obs = np.abs(np.pi / 2 - theta) >= np.radians(args.gal_cut)
     fsky = obs.mean()
 
     vec = np.array(hp.pix2vec(NSIDE, np.where(obs)[0])).T
@@ -250,6 +250,7 @@ def main():
         help="full-sky foreground / CMB power over ell 2-5",
     )
     ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--gal-cut", type=float, default=20.0, help="deg; 0 = full sky")
     args = ap.parse_args()
 
     m = build(args)
@@ -355,6 +356,23 @@ def main():
             f"{(~ok).sum():6d}"
         )
     print(f"(KS_u 95% threshold ~ {1.36 / np.sqrt(args.nsims):.3f})")
+
+    if args.gal_cut == 0:
+        # Full sky: independent ells, nu = 2l+1, so the noncentral chi^2 per ell IS
+        # the exact bandpower likelihood. Compare every method to it sim by sim.
+        ref = res["fsky_ncx2"]
+        print(
+            "\nfull sky: per-sim comparison with the exact bandpower likelihood "
+            "(fsky_ncx2)"
+        )
+        print(f"{'method':11s} {'<shift>/sig':>11s} {'rms shift':>9s} {'std ratio':>9s}")
+        for name, v in res.items():
+            ok = v["ok"] & ref["ok"]
+            sh = (v["mean"] - ref["mean"])[ok] / ref["std"][ok]
+            print(
+                f"{name:11s} {sh.mean():11.3f} {np.sqrt((sh**2).mean()):9.3f} "
+                f"{np.mean(v['std'][ok] / ref['std'][ok]):9.3f}"
+            )
 
 
 if __name__ == "__main__":
