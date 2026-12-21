@@ -72,3 +72,17 @@ def test_run_end_to_end(tqu_cfg):
     alm.run()
     assert np.all(np.isfinite(alm.get_log_likelihood()))
     assert set(alm.get_best_fit()) == {"amplitude", "tilt"}
+
+
+def test_matches_picslike_harmonic_temperature_only(config_resolver, tqu_cfg):
+    with open(config_resolver("tests/data/nside4/T/fast_config.yaml")) as f:
+        cfg = yaml.safe_load(f)
+    cfg["lmax"] = 8
+    cfg["beam_file"] = tqu_cfg["beam_file"]  # T config's beam path is not resolved
+    ref = _setup(PICSLike, cfg, basis="harmonic")
+    alm = _setup(HarmonicLike, cfg)
+    point = next(iter(ref.parameter_grid.grid_points))
+    chi2_ref, lnl_ref = ref._compute_likelihood_point(point)
+    chi2, lnl = alm._compute_likelihood_point(point)
+    np.testing.assert_allclose(chi2, chi2_ref, rtol=1e-9)
+    np.testing.assert_allclose(lnl, lnl_ref, rtol=1e-9)
