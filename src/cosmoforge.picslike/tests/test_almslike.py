@@ -325,6 +325,18 @@ def test_saved_data_refuse_a_different_config(tqu_cfg, tmp_path):
         _load(dict(tqu_cfg, do_cross=True), tmp_path / "alm.npz")._alm_data()
 
 
+@pytest.mark.parametrize(
+    "change, match",
+    [({"version": 99}, "version"), ({"labels": np.array(["T", "E", "X"])}, "labels")],
+)
+def test_saved_data_refuse_a_different_file(tqu_cfg, tmp_path, change, match):
+    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.npz")
+    with np.load(tmp_path / "alm.npz") as f:
+        np.savez(tmp_path / "alm.npz", **{**{k: f[k] for k in f.files}, **change})
+    with pytest.raises(ValueError, match=match):
+        _load(tqu_cfg, tmp_path / "alm.npz")._alm_data()
+
+
 def test_saved_temperature_only_data(config_resolver, tqu_cfg, tmp_path):
     with open(config_resolver("tests/data/nside4/T/fast_config.yaml")) as f:
         cfg = yaml.safe_load(f)
