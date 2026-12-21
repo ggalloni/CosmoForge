@@ -25,6 +25,9 @@ foreground bandpowers F_b; they are judged by calibration over sims (PIT/coverag
   hl_sub     option (b): HL on C_hat - F (+ offset), same fixed-foreground covariance
   fsky_ncx2  f_sky-rescaled noncentral chi^2 per ell (p=1 noncentral Wishart)
   fsky_cx2   f_sky-rescaled central chi^2 per ell with C + F (Wishart baseline)
+  cum_ncx2   noncentral chi^2 per QML bandpower y_b matched to its exact cut-sky
+             cumulants (Liu-Tang-Zhang 2009), bins coupled by a Gaussian copula;
+             cum_ncx2_ind is the same with independent bins
 
 Also prints nu_g (CMB+noise) and nu_x (cross term) effective mode counts next to
 f_sky (2 ell + 1): a single-nu noncentral Wishart can only be right if they agree.
@@ -38,7 +41,7 @@ from pathlib import Path
 import healpy as hp
 import numpy as np
 from scipy.special import eval_legendre
-from scipy.stats import chi2, ncx2
+from scipy.stats import chi2, ncx2, norm
 
 NSIDE = 8
 LMAX = 2 * NSIDE
@@ -223,6 +226,84 @@ def hl_loglike(chat_tot, model_tot, fid_tot, cov):
     return np.where(np.all(x > 0, axis=-1), ll, -np.inf)
 
 
+def cumulant_loglike(m, q, d):
+    """log L(A) from the exact cumulants of y_b = d^T K_b d, d ~ N(f, A S + N).
+
+    K_b = C^-1 P_b C^-1 / 2 is PSD, so y_b >= 0. With c_k = tr((K Sig)^k)
+    + k f^T K (Sig K)^(k-1) f, the cumulants are 2^(k-1) (k-1)! c_k; c_1..c_4 fix a
+    standardised noncentral chi^2 (Liu, Tang & Zhang 2009), exact when K Sig has one
+    eigenvalue (the full-sky case). Returns (independent bins, Gaussian copula).
+    """
+    K = 0.5 * q["Ci"] @ m["P"] @ q["Ci"]  # (nb, n, n)
+    f, nb = m["f"], K.shape[0]
+    nodes = np.linspace(0.0, 2.0, 5)  # c_k is a polynomial of degree <= 4 in A
+    ck = np.empty((nodes.size, 4, nb))
+    for i, a in enumerate(nodes):
+        Sig = a * m["S"] + np.diag(m["Nd"])
+        for b in range(nb):
+            M = K[b] @ Sig
+            M2 = M @ M
+            v = K[b] @ f
+            w = Sig @ v
+            Kw = K[b] @ w
+            ck[i, :, b] = [
+                np.trace(M) + f @ v,
+                np.trace(M2) + 2 * (v @ w),
+                np.sum(M2 * M.T) + 3 * (w @ Kw),
+                np.sum(M2 * M2.T) + 4 * (Kw @ Sig @ Kw),
+            ]
+    coef = np.polyfit(nodes, ck.reshape(nodes.size, -1), 4)
+    c1, c2, c3, c4 = (
+        (np.vander(A_GRID, 5) @ coef).reshape(A_GRID.size, 4, nb).transpose(1, 0, 2)
+    )
+    s1, s2 = c3 / c2**1.5, c4 / c2**2
+    nc = s1**2 > s2
+    a = np.where(nc, 1 / (s1 - np.sqrt(np.clip(s1**2 - s2, 0, None))), 1 / s1)
+    delta = np.where(nc, np.clip(s1 * a**3 - a**2, 0, None), 0.0)
+    dof = a**2 - 2 * delta
+    sd_q, sd_x = np.sqrt(2 * c2), np.sqrt(2) * a
+
+    y = q["y"](d)  # (k, nb)
+    t = (y[:, None, :] - c1) / sd_q * sd_x + dof + delta  # (k, G, nb)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lpdf = ncx2.logpdf(t, dof, delta) + np.log(sd_x / sd_q)
+        cdf, sf = ncx2.cdf(t, dof, delta), ncx2.sf(t, dof, delta)
+    lpdf = np.nan_to_num(lpdf, nan=-np.inf)
+    ind = lpdf.sum(-1)
+
+    # Gaussian copula, correlation of y at the fiducial A = 1 (as HL uses M_f).
+    fisher = np.linalg.inv(q["Finv"])
+    cov_y = fisher + fisher @ q["cov_cross"] @ fisher
+    sd = np.sqrt(np.diag(cov_y))
+    R = cov_y / np.outer(sd, sd)
+    z = np.where(cdf < 0.5, norm.ppf(cdf), -norm.ppf(sf))
+    Q = np.linalg.inv(R) - np.eye(nb)
+    with np.errstate(invalid="ignore"):
+        cop = -0.5 * np.einsum("kgb,bc,kgc->kg", z, Q, z) - 0.5 * np.linalg.slogdet(R)[1]
+    return ind, np.where(np.isfinite(ind), ind + np.nan_to_num(cop, nan=-np.inf), -np.inf)
+
+
+def averaged_check(ll):
+    """Truth-free test: argmin <-2 ln L> at A = 1, and width at <dchi2> = 1 equal to
+    the scatter of per-sim MLEs, for an exact likelihood."""
+    print(
+        f"\n{'method':12s} {'argmin<-2lnL>':>13s} {'med MLE':>7s} "
+        f"{'width<dchi2>=1':>14s} {'MLE scatter':>11s} {'ratio':>6s} {'dropped':>7s}"
+    )
+    for name, x in ll.items():
+        ok = np.isfinite(x).all(axis=1)
+        chi = -2 * x[ok].mean(0)
+        chi -= chi.min()
+        inside = A_GRID[chi <= 1]
+        width = (inside.max() - inside.min()) / 2
+        mle = A_GRID[np.argmax(x[ok], axis=1)]
+        scatter = (np.quantile(mle, 0.84) - np.quantile(mle, 0.16)) / 2
+        print(
+            f"{name:12s} {A_GRID[np.argmin(chi)]:13.3f} {np.median(mle):7.3f} "
+            f"{width:14.3f} {scatter:11.3f} {width / scatter:6.2f} {(~ok).sum():7d}"
+        )
+
+
 def summarize(loglikes):
     """Posterior mean/std and PIT u = P(A < 1 | data): calibrated iff u ~ Uniform(0,1)."""
     out = {}
@@ -333,6 +414,16 @@ def main():
         lpdf = chi2.logpdf(tot[:, None, :] / scale_c, nu) - np.log(scale_c)
         ll["fsky_cx2"] = np.nan_to_num(lpdf, nan=-np.inf).sum(-1)
 
+    ll["cum_ncx2_ind"], ll["cum_ncx2"] = cumulant_loglike(m, q, d)
+    if args.gal_cut == 0:
+        # Full sky: the cumulant match must reproduce the exact per-ell ncx2.
+        a_, b_ = ll["cum_ncx2_ind"][0], ll["fsky_ncx2"][0]
+        keep = b_ - b_.max() > -20
+        dev = np.abs((a_ - a_.max()) - (b_ - b_.max()))[keep].max()
+        print(f"\nfull-sky check  max |cum_ncx2_ind - fsky_ncx2| (log L): {dev:.2e}")
+        assert dev < 0.05, dev
+
+    averaged_check(ll)
     res = summarize(ll)
     sig_fisher = 1 / np.sqrt(C_ell @ np.linalg.solve(cov_an, C_ell))
     print(
