@@ -306,7 +306,7 @@ def averaged_check(ll):
         scatter = (np.quantile(mle, 0.84) - np.quantile(mle, 0.16)) / 2
         print(
             f"{name:12s} {A_GRID[np.argmin(chi)]:13.3f} {np.median(mle):7.3f} "
-            f"{width:14.3f} {scatter:11.3f} {width / scatter if scatter else np.nan:6.2f} "
+            f"{width:14.3f} {scatter:11.3f} {width / (scatter or np.nan):6.2f} "
             f"{(~ok).sum():7d}"
         )
 
