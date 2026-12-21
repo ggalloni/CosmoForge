@@ -41,10 +41,10 @@ class HarmonicLike(BaseLikelihood):
     noise covariance.
     """
 
-    def __init__(self, *args, basis=None, **kwargs) -> None:
+    def __init__(self, params=None, basis=None, *args, **kwargs) -> None:
         if basis is None:
             basis = "harmonic"
-        super().__init__(*args, basis=basis, **kwargs)
+        super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(
                 f"HarmonicLike needs basis method 'harmonic'; got {basis!r}."
@@ -88,6 +88,12 @@ class HarmonicLike(BaseLikelihood):
 
         self._alm_cache = (alm1, alm2, N_h, chi2_offset, logdet_offset)
         return self._alm_cache
+
+    def compute(self) -> None:
+        # Validate and build â on every rank first: a rank with no grid points
+        # would otherwise skip the check and wait in compute()'s collectives.
+        self._alm_data()
+        super().compute()
 
     def get_alm(self) -> np.ndarray:
         """GLS harmonic estimate ``â = N_h V N⁻¹ d``, shape (n_modes, n_sims)."""

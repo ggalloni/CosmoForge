@@ -65,6 +65,14 @@ def test_refuses_more_modes_than_pixels(tqu_cfg):
 def test_refuses_non_harmonic_basis(tqu_cfg):
     with pytest.raises(ValueError, match="harmonic"):
         HarmonicLike(params=tqu_cfg, basis="pixel")
+    with pytest.raises(ValueError, match="harmonic"):
+        HarmonicLike(tqu_cfg, "pixel")
+
+
+def test_run_refuses_before_scanning(tqu_cfg):
+    tqu_cfg["lmax"] = 16
+    with pytest.raises(ValueError, match="n_modes"):
+        HarmonicLike(tqu_cfg, "harmonic").run()
 
 
 def test_run_end_to_end(tqu_cfg):
