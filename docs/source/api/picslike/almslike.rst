@@ -28,8 +28,8 @@ Otherwise ``ALMSLike`` raises ``ValueError`` (ADR-0021).
    like.run()
    alm, N_h = like.get_alm(), like.get_N_h()
 
-Marginal likelihoods
---------------------
+Marginal and conditional likelihoods
+------------------------------------
 
 ``target`` keeps a subset of modes and integrates the rest out exactly:
 
@@ -38,9 +38,15 @@ Marginal likelihoods
    like = ALMSLike(params="config.yaml", target="B")                  # B only
    like = ALMSLike(params="config.yaml", target={"labels": ["E", "B"], "ell": (2, 12)})
 
+   like = ALMSLike(params="config.yaml", target="B", condition_on="E")  # B | E
+
+With ``condition_on`` the likelihood is the conditional of ``target`` given the
+observed ``condition_on`` modes; terms that depend only on the conditioning
+sector are cached while the grid leaves it unchanged.
+
 Labels are the config's ``labels``; ``get_mode_table()`` lists the label,
 ``ell`` and ``m`` of every mode. Only multipoles the basis keeps can be
-selected. Marginal values are on their own scale, not PICSLike's.
+selected. Marginal and conditional values are on their own scale, not PICSLike's.
 
 .. autoclass:: ALMSLike
    :no-index:

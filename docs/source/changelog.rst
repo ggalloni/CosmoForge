@@ -42,6 +42,15 @@ Unreleased
 
 **Added:**
 
+* ``ALMSLike(target=..., condition_on=...)``: the conditional likelihood of
+  the ``target`` modes given the observed ``condition_on`` modes, through the
+  Schur complement (ADR-0021 update). Modes in neither set are integrated out,
+  and ``ln L_marginal(g) + ln L_conditional(t | g)`` equals the joint. Every
+  term that depends only on the conditioning sector is cached and reused while
+  the grid leaves ``Λ_gg`` and ``Λ_tg`` unchanged, so with fixed E-sector
+  spectra each point costs one ``n_t`` factorisation. Nonzero EB/TB stays
+  exact; the cache then just misses.
+
 * ``ALMSLike(target=...)``: the marginal likelihood of a subset of harmonic
   modes, every other mode integrated out (ADR-0021 update). ``target`` is a
   config label (``"B"``), a list of labels, a dict

@@ -175,3 +175,82 @@ def test_marginal_b_matches_pixel_likelihood_with_t_e_deprojected(tqu_cfg):
         atol=1e-9 * np.abs(lnl_pix).max(),
     )
     assert np.ptp(lnl_alm) > 1.0
+
+
+def _with_eb(like):
+    """Give the model a nonzero EB (30% of sqrt(EE BB)) at every point."""
+    point_c_ell = like._point_c_ell
+
+    def patched(point):
+        c_ell = point_c_ell(point)
+        by_kind = {k.kind.name: k for k in c_ell}
+        ee, bb = c_ell[by_kind["GG"]], c_ell[by_kind["CC"]]
+        c_ell[by_kind["GC"]] = 0.3 * np.sqrt(ee * bb)
+        return c_ell
+
+    like._point_c_ell = patched
+    return like
+
+
+@pytest.mark.parametrize("do_cross", [False, True])
+@pytest.mark.parametrize("eb", [False, True])
+@pytest.mark.parametrize(
+    "target, given",
+    [
+        ("B", "E"),  # T integrated out
+        ({"labels": ["B"], "ell": (2, 6)}, {"labels": ["T", "E"], "ell": (4, 10)}),
+        (np.arange(0, 351, 3), np.arange(1, 351, 3)),  # arbitrary partition
+    ],
+)
+def test_conditional_times_marginal_is_the_joint(tqu_cfg, do_cross, eb, target, given):
+    def build(**kwargs):
+        like = _setup(ALMSLike, tqu_cfg, **kwargs)
+        if do_cross:
+            rng = np.random.default_rng(7)
+            like.params.do_cross = True
+            like.maps2 = like.maps1 + 0.01 * rng.standard_normal(like.maps1.shape)
+            like._invalidate_data_cache()
+        return _with_eb(like) if eb else like
+
+    probe = build()
+    t, g = probe.select_modes(target), probe.select_modes(given)
+    joint = build(target=np.concatenate([t, g]))
+    marginal = build(target=g)
+    conditional = build(target=t, condition_on=g)
+    for point in joint.parameter_grid.grid_points:
+        chi2_j, lnl_j = joint._compute_likelihood_point(point)
+        chi2_m, lnl_m = marginal._compute_likelihood_point(point)
+        chi2_c, lnl_c = conditional._compute_likelihood_point(point)
+        np.testing.assert_allclose(chi2_m + chi2_c, chi2_j, rtol=1e-9)
+        np.testing.assert_allclose(lnl_m + lnl_c, lnl_j, rtol=1e-9)
+
+
+def test_conditional_cache_reuses_only_unchanged_blocks(tqu_cfg):
+    like = _setup(ALMSLike, tqu_cfg, target="B", condition_on="E")
+    points = list(like.parameter_grid.grid_points)
+    first = like._compute_likelihood_point(points[0])
+    cache = like._cond_cache
+    np.testing.assert_array_equal(like._compute_likelihood_point(points[0])[1], first[1])
+    assert like._cond_cache is cache  # same E sector: reused
+
+    like._compute_likelihood_point(points[-1])  # the grid moves EE: recomputed
+    assert like._cond_cache is not cache
+    fresh = _setup(ALMSLike, tqu_cfg, target="B", condition_on="E")
+    np.testing.assert_allclose(
+        like._compute_likelihood_point(points[0])[1],
+        fresh._compute_likelihood_point(points[0])[1],
+        rtol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"condition_on": "E"}, "needs a target"),
+        ({"target": "B", "condition_on": "B"}, "common"),
+    ],
+)
+def test_conditional_refuses(tqu_cfg, kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        like = _setup(ALMSLike, tqu_cfg, **kwargs)
+        like._compute_likelihood_point(next(iter(like.parameter_grid.grid_points)))
