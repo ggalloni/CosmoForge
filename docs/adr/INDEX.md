@@ -25,6 +25,7 @@ agent-facing convention that governs when an ADR should be written.
 
 ### Systematics and foregrounds
 - [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` deferred.
+- [ADR-0023 — Anisotropic signal operators enter through the existing inputs](0023-anisotropic-signal-operator.md). **Proposed.** An invertible `A` on the signal is the same analysis on `A⁻¹ d` and `A⁻¹ N A⁻ᵀ`, exact on every basis; a scan over `A(β)` adds `−ln|det A|`. No `signal_operator=` kwarg.
 
 ### Numerical stability and linear algebra
 - [ADR-0001 — Stable SMW form](0001-stable-smw-form.md). `M (I + ΛM)⁻¹` replaces the unstable subtractive form `M − M K⁻¹ M` for the projected inverse at high SNR.
@@ -59,14 +60,14 @@ agent-facing convention that governs when an ADR should be written.
 | Status | ADRs |
 |---|---|
 | Accepted | 0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0020, 0022 |
-| Proposed / deferred | 0010, 0019 |
+| Proposed / deferred | 0010, 0019, 0023 |
 | Superseded | — |
 
 No supersession chains in place; all current ADRs are additive.
 
 ## Adding a new ADR
 
-Next free number is **0021**. Use the pattern `NNNN-kebab-title.md`.
+Next free number is **0024**. Use the pattern `NNNN-kebab-title.md`.
 
 1. First line: `# ADR-NNNN: {title}`.
 2. Sections: **Status** (Accepted / Proposed / Superseded; date and merge target if known), **Context**, **Decision**, **Consequences**. Optional: **References**, **Validation**, **See also** (related memory files and code paths).

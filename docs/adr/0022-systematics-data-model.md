@@ -215,3 +215,11 @@ mis-modelled noise enters as `ΔC = N_true − N`.
   cosmocore.
 - The accessors become public surface of `Fisher` and follow the deprecation
   policy of ADR-0018.
+
+## Update (2026-12-21)
+
+[ADR-0023](0023-anisotropic-signal-operator.md) settles the deferred
+`signal_operator=A` of decision 4. An invertible anisotropic `A` needs no new
+input: it enters through `A⁻¹ d` and `A⁻¹ N A⁻ᵀ`, exactly, on every basis. The
+"no input yet" in the table of decision 1 and the "pixel basis first" of
+decision 4 are superseded by it.
