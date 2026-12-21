@@ -331,6 +331,9 @@ from picslike import ALMSLike
 like = ALMSLike(params="config.yaml")
 like.run()
 alm, N_h = like.get_alm(), like.get_N_h()
+
+# Marginal over a subset of modes, named by the config's labels
+b_only = ALMSLike(params="config.yaml", target={"labels": "B", "ell": (2, 12)})
 ```
 
 ### ParameterGrid Class

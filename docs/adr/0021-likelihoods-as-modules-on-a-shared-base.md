@@ -51,3 +51,19 @@ On the same harmonic basis the alm form gives exactly the number
   `_N_chol`, `_log_det_N`), as PICSLike's SMW path already does.
 - Marginal and conditional likelihoods on `â` are the next step. They are
   methods on `ALMSLike`, not new classes.
+
+## Update (2026-12-21): marginal likelihoods over mode subsets
+
+`ALMSLike(target=...)` keeps a subset `t` of the rows of `â` and evaluates
+`â_tᵀ (Λ_tt + N_h,tt)⁻¹ â_t + ln|Λ_tt + N_h,tt|`, the exact Gaussian marginal.
+Subsets are named by the config's `labels` (one label is one block of modes)
+and an optional ℓ range, or by raw row indices; `get_mode_table()` records
+`(label, ell, m)` per row from the basis layout. Only modes the basis keeps can
+be selected: multipoles outside it are folded into the effective noise at the
+fiducial, which is not the same as marginalising them.
+
+Validation: with no correlation between kept and dropped modes (`Λ_tg = 0`),
+integrating the dropped modes out equals deprojecting their pixel templates
+(the REML identity), so the marginal matches PICSLike with
+`Filter.from_deprojection(V_gᵀ)` up to a θ-independent constant. The test pins
+this for B with T and E dropped.

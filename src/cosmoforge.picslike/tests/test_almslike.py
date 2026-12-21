@@ -7,15 +7,18 @@ import yaml
 from picslike import ALMSLike, PICSLike
 
 
-def _setup(cls, cfg, **kwargs):
+def _setup(cls, cfg, lmax_signal=None, **kwargs):
     pl = cls(params=cfg, **kwargs)
+    if lmax_signal is not None:
+        pl._lmax_signal = lmax_signal
     pl.setup_parameter_grid()
     pl.setup_fields()
     pl.setup_geometry()
     pl.setup_covariance_matrices()
     pl.setup_cls(lmax=pl.lmax_signal)
     pl.setup_beams(lmax=pl.lmax_signal)
-    pl.setup_computation_basis(**pl._basis_setup_kwargs())
+    if pl._basis_config is not None:
+        pl.setup_computation_basis(**pl._basis_setup_kwargs())
     pl.setup_maps()
     return pl
 
@@ -94,3 +97,73 @@ def test_matches_picslike_harmonic_temperature_only(config_resolver, tqu_cfg):
     chi2, lnl = alm._compute_likelihood_point(point)
     np.testing.assert_allclose(chi2, chi2_ref, rtol=1e-9)
     np.testing.assert_allclose(lnl, lnl_ref, rtol=1e-9)
+
+
+def test_mode_table_labels_every_mode_once(tqu_cfg):
+    alm = _setup(ALMSLike, tqu_cfg)
+    table = alm.get_mode_table()
+    assert len(table) == alm.basis_manager._V_Ninv_VT.shape[0]
+    assert len(set(table.tolist())) == len(table)
+    for label in ("T", "E", "B"):
+        rows = table[table["label"] == label]
+        assert set(rows["ell"]) == set(range(2, 11))
+        assert np.all(np.abs(rows["m"]) <= rows["ell"])
+    np.testing.assert_array_equal(
+        alm.select_modes({"labels": "B", "ell": (2, 4)}),
+        np.flatnonzero((table["label"] == "B") & (table["ell"] <= 4)),
+    )
+
+
+@pytest.mark.parametrize(
+    "selector, match",
+    [
+        ("X", "exactly one"),
+        ({"labels": "B", "ell": 40}, "no mode"),
+        ({"lab": "B"}, "keys"),
+    ],
+)
+def test_select_modes_refuses(tqu_cfg, selector, match):
+    alm = _setup(ALMSLike, tqu_cfg)
+    with pytest.raises(ValueError, match=match):
+        alm.select_modes(selector)
+
+
+def test_marginal_of_every_mode_is_the_full_likelihood(tqu_cfg):
+    full = _setup(ALMSLike, tqu_cfg)
+    every = _setup(ALMSLike, tqu_cfg, target=["T", "E", "B"])
+    _, _, _, chi2_off, logdet_off = full._alm_data()
+    point = next(iter(full.parameter_grid.grid_points))
+    chi2, lnl = full._compute_likelihood_point(point)
+    chi2_m, lnl_m = every._compute_likelihood_point(point)
+    np.testing.assert_allclose(chi2_m, chi2 - chi2_off, rtol=1e-9)
+    np.testing.assert_allclose(lnl_m, lnl + 0.5 * (chi2_off + logdet_off), rtol=1e-9)
+
+
+def test_marginal_b_matches_pixel_likelihood_with_t_e_deprojected(tqu_cfg):
+    # Integrating out a_T, a_E under a flat prior is deprojecting their pixel
+    # templates (REML); with TB = EB = 0 it equals the alm marginal of B up to a
+    # per-simulation constant. lmax_signal = lmax: both see one signal model.
+    from cosmocore.filters import Filter
+
+    tqu_cfg["lmax"] = 10
+    alm = _setup(ALMSLike, tqu_cfg, lmax_signal=10, target="B")
+    g = np.concatenate([alm.select_modes("T"), alm.select_modes("E")])
+    deproject = Filter.from_deprojection(
+        alm.basis_manager._V[g].T, template_epsilon=1e-10
+    )
+    pix = _setup(PICSLike, tqu_cfg, lmax_signal=10, basis=False, pixel_filter=deproject)
+    lnl_alm, lnl_pix = (
+        np.array(
+            [pl._compute_likelihood_point(p)[1] for p in alm.parameter_grid.grid_points]
+        )
+        for pl in (alm, pix)
+    )
+    # Same shape across the grid, per simulation; the constant is θ-independent.
+    # The filtered pixel ln L is ~1e6, so float64 cancellation sets the floor.
+    np.testing.assert_allclose(
+        lnl_alm - lnl_alm[:1],
+        lnl_pix - lnl_pix[:1],
+        rtol=0,
+        atol=1e-9 * np.abs(lnl_pix).max(),
+    )
+    assert np.ptp(lnl_alm) > 1.0

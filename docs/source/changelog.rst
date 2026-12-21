@@ -42,6 +42,14 @@ Unreleased
 
 **Added:**
 
+* ``ALMSLike(target=...)``: the marginal likelihood of a subset of harmonic
+  modes, every other mode integrated out (ADR-0021 update). ``target`` is a
+  config label (``"B"``), a list of labels, a dict
+  ``{"labels": [...], "ell": int | (lmin, lmax)}`` or an array of mode indices.
+  New ``ALMSLike.get_mode_table()`` gives each row of ``â`` its label, ``ell``
+  and ``m``; ``ALMSLike.select_modes(selector)`` resolves a selector. Marginal
+  values are on the marginal's own scale, not PICSLike's.
+
 * ``picslike.ALMSLike`` (Alm-based Lossless Masked-Sky Likelihood): the
   Gaussian likelihood evaluated on harmonic
   coefficients (ADR-0021). It compresses the maps to ``â = N_h V N⁻¹ d`` with

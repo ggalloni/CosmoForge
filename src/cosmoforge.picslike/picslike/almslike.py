@@ -29,6 +29,7 @@ from __future__ import annotations
 import numpy as np
 
 from cosmocore import cholesky_factor, cholesky_solve
+from cosmocore.basis import ell_mode_index
 
 from .base import BaseLikelihood
 
@@ -44,17 +45,25 @@ class ALMSLike(BaseLikelihood):
     select the harmonic method (the default here). After setup,
     :meth:`get_alm` and :meth:`get_N_h` return the compressed data and their
     noise covariance.
+
+    ``target`` turns it into the **marginal** likelihood of a subset of modes:
+    every other mode is integrated out, which for a Gaussian means keeping the
+    ``target`` block of ``â`` and of ``Λ + N_h``. Values are then on the
+    marginal's own scale, not PICSLike's. See :meth:`select_modes` for the
+    selector forms and :meth:`get_mode_table` for what each mode is.
     """
 
-    def __init__(self, params=None, basis=None, *args, **kwargs) -> None:
+    def __init__(self, params=None, basis=None, *args, target=None, **kwargs) -> None:
         if basis is None:
             basis = "harmonic"
+        self._target = target
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
 
     def _invalidate_data_cache(self) -> None:
         self._alm_cache = None
+        self._target_idx = None
 
     def _alm_data(self) -> tuple:
         """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached."""
@@ -92,6 +101,76 @@ class ALMSLike(BaseLikelihood):
         self._alm_cache = (alm1, alm2, N_h, chi2_offset, logdet_offset)
         return self._alm_cache
 
+    def get_mode_table(self) -> np.ndarray:
+        """One record per row of ``â``: its config ``label``, ``ell`` and ``m``.
+
+        ``m < 0`` marks the sine row of ``|m|``. Labels are the config's
+        ``labels`` (``"T"``, or ``"E"`` and ``"B"`` for a spin-2 field).
+        """
+        bm = self.basis_manager
+        table = np.zeros(
+            bm._mode_offsets[-1], dtype=[("label", "U32"), ("ell", int), ("m", int)]
+        )
+        for i, field in enumerate(self.collection.fields):
+            lmin = max(bm._lmin_smw, bm._lmin_signal[i])
+            n_base = (bm._lmax_smw + 1) ** 2 - lmin**2
+            for half, label in enumerate(field.labels):
+                start = bm._mode_offsets[i] + half * n_base
+                for ell, rows in ell_mode_index(lmin, bm._lmax_smw).items():
+                    ms = [0] + [s * m for m in range(1, ell + 1) for s in (1, -1)]
+                    table[start + np.asarray(rows)] = [(label, ell, m) for m in ms]
+        return table
+
+    def select_modes(self, selector) -> np.ndarray:
+        """Row indices of ``â`` picked by ``selector``.
+
+        ``selector`` is a config label (``"B"``), a list of labels, a dict
+        ``{"labels": [...], "ell": int | (lmin, lmax)}`` (either key may be
+        left out), or an array of row indices.
+        """
+        table = self.get_mode_table()
+        if isinstance(selector, str):
+            selector = {"labels": [selector]}
+        elif isinstance(selector, (list, tuple)) and all(
+            isinstance(x, str) for x in selector
+        ):
+            selector = {"labels": list(selector)}
+        if not isinstance(selector, dict):
+            idx = np.unique(np.asarray(selector, dtype=int))
+            if idx.size == 0 or idx[0] < 0 or idx[-1] >= len(table):
+                raise ValueError(f"Mode indices must lie in [0, {len(table)}).")
+            return idx
+
+        unknown = set(selector) - {"labels", "ell"}
+        if unknown:
+            raise ValueError(f"Unknown selector keys {sorted(unknown)}.")
+        keep = np.ones(len(table), dtype=bool)
+        if "labels" in selector:
+            labels = (
+                [selector["labels"]]
+                if isinstance(selector["labels"], str)
+                else selector["labels"]
+            )
+            declared = [lab for f in self.collection.fields for lab in f.labels]
+            for lab in labels:
+                if declared.count(lab) != 1:
+                    raise ValueError(
+                        f"Label {lab!r} must name exactly one declared component; "
+                        f"declared labels are {declared}."
+                    )
+            keep &= np.isin(table["label"], labels)
+        if "ell" in selector:
+            ell = selector["ell"]
+            lo, hi = (ell, ell) if np.isscalar(ell) else ell
+            keep &= (table["ell"] >= lo) & (table["ell"] <= hi)
+        idx = np.flatnonzero(keep)
+        if idx.size == 0:
+            raise ValueError(
+                f"Selector {selector} picks no mode; the basis keeps "
+                f"ell in [{table['ell'].min()}, {table['ell'].max()}]."
+            )
+        return idx
+
     def compute(self) -> None:
         # Validate and build â on every rank first: a rank with no grid points
         # would otherwise skip the check and wait in compute()'s collectives.
@@ -107,9 +186,17 @@ class ALMSLike(BaseLikelihood):
         return self._alm_data()[2]
 
     def _compute_likelihood_point(self, param_point: tuple) -> tuple:
-        """Pixel ``χ²`` and ``ln L``, evaluated through ``â`` and ``Λ + N_h``."""
+        """``χ²`` and ``ln L`` through ``â`` and ``Λ + N_h``: pixel scale, or marginal."""
         alm1, alm2, N_h, chi2_offset, logdet_offset = self._alm_data()
         Lambda = self.basis_manager._build_lambda_matrix(self._point_c_ell(param_point))
+        if self._target is not None:
+            if getattr(self, "_target_idx", None) is None:
+                self._target_idx = self.select_modes(self._target)
+            t = self._target_idx
+            # shortcut: builds the full Λ to slice it, fine until n_modes² hurts.
+            Lambda, N_h = Lambda[np.ix_(t, t)], N_h[np.ix_(t, t)]
+            alm1, alm2 = alm1[t], alm2[t]
+            chi2_offset = logdet_offset = 0.0
         C_chol = cholesky_factor(np.asfortranarray(Lambda + N_h), overwrite_a=True)
         logdet = 2.0 * float(np.sum(np.log(np.diag(C_chol[0]))))
         chi_squared = (
