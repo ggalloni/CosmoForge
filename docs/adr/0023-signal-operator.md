@@ -110,6 +110,8 @@ applies one `A` to both, and pixel compression.
 - A wide `A` is as accurate as the user's sampling of it on the source pixels.
 - `Spectra(fisher=…)` adopts the Fisher's operator and refuses a different one.
   Under MPI it can be given on rank 0 only.
+- Data saved by `ALMSLike.save_data` already contain `A`. The `SIGNALOP` header
+  key records it, and `alm_data=` refuses a second `signal_operator`.
 
 ## Validation
 

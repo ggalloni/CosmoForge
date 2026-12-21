@@ -4,7 +4,8 @@ import healpy as hp
 import numpy as np
 import pytest
 import yaml
-from test_almslike import _setup
+from astropy.io import fits
+from test_almslike import _load, _setup
 
 from cosmocore import active_pixel_index
 from picslike import ALMSLike, PICSLike
@@ -70,3 +71,22 @@ def test_almslike_matches_picslike(cut_sky):
         for cls in (PICSLike, ALMSLike)
     ]
     np.testing.assert_allclose(lnl[0], lnl[1], rtol=1e-8)
+
+
+def test_saved_data_already_contain_the_operator(cut_sky, tmp_path):
+    cfg, inputs, _, active, point = cut_sky
+    cfg |= {"lmax": 8}
+    A = 1.1 * np.eye(len(active))
+    run = _setup(ALMSLike, cfg, signal_operator=A, **inputs)
+    run.save_data(tmp_path / "alm.fits")
+    loaded = _load(cfg, tmp_path / "alm.fits")
+    np.testing.assert_allclose(
+        loaded._compute_likelihood_point(point),
+        run._compute_likelihood_point(point),
+        rtol=1e-12,
+    )
+    loaded.save_data(tmp_path / "again.fits")
+    for name in ("alm.fits", "again.fits"):
+        assert fits.getval(tmp_path / name, "SIGNALOP") is True
+    with pytest.raises(ValueError, match="alm_data"):
+        _load(cfg, tmp_path / "alm.fits", signal_operator=A)
