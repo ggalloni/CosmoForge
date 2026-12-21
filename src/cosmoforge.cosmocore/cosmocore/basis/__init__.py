@@ -37,6 +37,15 @@ import numpy as np
 from .base import BasisPrepared, ComputationBasis
 from .harmonic import HarmonicBasis
 from .harmonic_basis import ell_mode_index, harmonic_operator
+from .healpy_alm import (
+    healpy_complex_cov_to_real,
+    healpy_cov_to_real,
+    healpy_to_real_alm,
+    mode_table,
+    real_alm_to_healpy,
+    real_cov_to_healpy,
+    real_cov_to_healpy_complex,
+)
 from .pixel import COMPRESSION_TARGETS, PixelBasis
 
 _BASIS_CLASSES: dict[str, type[ComputationBasis]] = {
@@ -234,6 +243,13 @@ __all__ = [
     "BasisPrepared",
     "ell_mode_index",
     "harmonic_operator",
+    "mode_table",
+    "real_alm_to_healpy",
+    "healpy_to_real_alm",
+    "real_cov_to_healpy",
+    "healpy_cov_to_real",
+    "real_cov_to_healpy_complex",
+    "healpy_complex_cov_to_real",
     "_problem_dimensions",
     "create_computation_basis",
 ]

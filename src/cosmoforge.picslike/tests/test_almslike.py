@@ -295,8 +295,8 @@ def test_saved_data_reproduce_the_likelihood(tqu_cfg, tmp_path, do_cross, kwargs
         full.params.do_cross = True
         full.maps2 = full.maps1 + 0.01 * rng.standard_normal(full.maps1.shape)
         full._invalidate_data_cache()
-    full.save_data(tmp_path / "alm.npz")
-    loaded = _load(dict(tqu_cfg, do_cross=do_cross), tmp_path / "alm.npz", **kwargs)
+    full.save_data(tmp_path / "alm.fits")
+    loaded = _load(dict(tqu_cfg, do_cross=do_cross), tmp_path / "alm.fits", **kwargs)
     np.testing.assert_array_equal(loaded.get_mode_table(), full.get_mode_table())
     for point in full.parameter_grid.grid_points:
         np.testing.assert_allclose(
@@ -309,9 +309,9 @@ def test_saved_data_reproduce_the_likelihood(tqu_cfg, tmp_path, do_cross, kwargs
 def test_run_from_saved_data(tqu_cfg, tmp_path):
     full = ALMSLike(params=tqu_cfg)
     full.run()
-    full.save_data(tmp_path / "alm.npz")
+    full.save_data(tmp_path / "alm.fits")
     loaded = ALMSLike(
-        params=dict(tqu_cfg, maskfile="missing.fits"), alm_data=tmp_path / "alm.npz"
+        params=dict(tqu_cfg, maskfile="missing.fits"), alm_data=tmp_path / "alm.fits"
     )
     loaded.run()
     np.testing.assert_allclose(
@@ -320,21 +320,21 @@ def test_run_from_saved_data(tqu_cfg, tmp_path):
 
 
 def test_saved_data_refuse_a_different_config(tqu_cfg, tmp_path):
-    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.npz")
+    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.fits")
     with pytest.raises(ValueError, match="do_cross"):
-        _load(dict(tqu_cfg, do_cross=True), tmp_path / "alm.npz")._alm_data()
+        _load(dict(tqu_cfg, do_cross=True), tmp_path / "alm.fits")._alm_data()
 
 
 @pytest.mark.parametrize(
-    "change, match",
-    [({"version": 99}, "version"), ({"labels": np.array(["T", "E", "X"])}, "labels")],
+    "key, value, match", [("CFVERS", 99, "version"), ("LABELS", "T,E,X", "labels")]
 )
-def test_saved_data_refuse_a_different_file(tqu_cfg, tmp_path, change, match):
-    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.npz")
-    with np.load(tmp_path / "alm.npz") as f:
-        np.savez(tmp_path / "alm.npz", **{**{k: f[k] for k in f.files}, **change})
+def test_saved_data_refuse_a_different_file(tqu_cfg, tmp_path, key, value, match):
+    from astropy.io import fits
+
+    _setup(ALMSLike, tqu_cfg).save_data(tmp_path / "alm.fits")
+    fits.setval(tmp_path / "alm.fits", key, value=value)
     with pytest.raises(ValueError, match=match):
-        _load(tqu_cfg, tmp_path / "alm.npz")._alm_data()
+        _load(tqu_cfg, tmp_path / "alm.fits")._alm_data()
 
 
 def test_saved_temperature_only_data(config_resolver, tqu_cfg, tmp_path):
@@ -343,8 +343,8 @@ def test_saved_temperature_only_data(config_resolver, tqu_cfg, tmp_path):
     cfg["lmax"] = 8
     cfg["beam_file"] = tqu_cfg["beam_file"]  # T config's beam path is not resolved
     full = _setup(ALMSLike, cfg)
-    full.save_data(tmp_path / "alm.npz")
-    loaded = _load(cfg, tmp_path / "alm.npz")
+    full.save_data(tmp_path / "alm.fits")
+    loaded = _load(cfg, tmp_path / "alm.fits")
     for point in full.parameter_grid.grid_points:
         np.testing.assert_allclose(
             loaded._compute_likelihood_point(point),
@@ -385,4 +385,28 @@ def test_lambda_from_mode_table_two_spin2_fields(directional):
     }
     np.testing.assert_array_equal(
         like._lambda_from_table(c_ell), bm._build_lambda_matrix(c_ell)
+    )
+
+
+def test_healpy_accessors_round_trip(tqu_cfg):
+    from cosmocore.basis import (
+        healpy_complex_cov_to_real,
+        healpy_cov_to_real,
+        healpy_to_real_alm,
+    )
+
+    like = _setup(ALMSLike, tqu_cfg)
+    table = like.get_mode_table()
+    np.testing.assert_allclose(
+        healpy_to_real_alm(like.get_healpy_alm(), table), like.get_alm(), atol=1e-12
+    )
+    cov_h, _ = like.get_healpy_N_h()
+    np.testing.assert_allclose(
+        healpy_cov_to_real(cov_h, table), like.get_N_h(), rtol=1e-12
+    )
+    C, P, _ = like.get_healpy_N_h(complex_pair=True)
+    np.testing.assert_allclose(
+        healpy_complex_cov_to_real(C, P, table),
+        like.get_N_h(),
+        atol=1e-12 * np.abs(like.get_N_h()).max(),
     )

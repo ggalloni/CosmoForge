@@ -83,13 +83,27 @@ arbitrary-index partitions, auto and cross, with and without EB.
 ## Update (2026-12-21): saved compressed data
 
 `ALMSLike.save_data(path)` writes `â`, `N_h`, the offsets and the mode table to
-an `.npz` file (no pickle), and `ALMSLike(alm_data=path)` reads them back
-without maps, mask, noise or basis. The reader builds `Λ` from the mode table,
-`Λ_ij = ±C_ℓ^{XY}` where rows `i`, `j` share `(ℓ, m)`, with the minus sign on
-T × (E, B) pairs that `V`'s convention imposes and, for symmetric spectra, `C_EB`
-also on the (B_i, E_j) block of two spin-2 fields, as the basis does. It does this instead of rebuilding the
-basis, because the basis needs `N⁻¹`, which is exactly the cost being saved. A
-test pins this `Λ` equal to the basis's, with and without EB. Spectra, beam
-and grid still come from the config: the file is data, not theory.
-Multipoles outside the basis range stay frozen in `N_h` at the writer's
-fiducial.
+a FITS file, and `ALMSLike(alm_data=path)` reads them back without maps, mask,
+noise or basis.
+
+- **FITS, not npz or npy.** The files are meant to be read outside CosmoForge
+  too: FITS is language-neutral, keeps everything in one file (HDUs `ALM1`,
+  `ALM2`, `N_H`, `CHI2OFF`, `MODES`; identity and convention in the primary
+  header) and memory-maps, so a reader can take one block of a large `N_h`.
+  A single `.npy` would need pickle; a folder of them is a zipless npz.
+- **The basis's real alm are stored as they are**, with the convention written
+  in the header, rather than converted to healpy's complex `a_ℓm`. Conversions
+  live in `cosmocore.basis` (`real_alm_to_healpy` and inverses), next to `V`,
+  whose convention they encode: `a_ℓm = s (r_cos − i r_sin)/√2`, `a_ℓ0 = s r_ℓ0`,
+  `s = −1` for E and B (pinned against `hp.alm2map`). On a masked sky `N_h` in
+  complex form needs both `⟨a a*⟩` and `⟨a a⟩`; the real `[Re, Im]` covariance
+  is offered alongside as the lossless single-matrix form.
+- **The reader builds `Λ` from the mode table**, `Λ_ij = ±C_ℓ^{XY}` where rows
+  share `(ℓ, m)`: minus on T × (E, B) (the same `s`), and for symmetric spectra
+  `C_EB` also on the (B_i, E_j) block of two spin-2 fields, as the basis does.
+  Rebuilding the basis would need `N⁻¹`, the very cost being saved. Tests pin
+  this `Λ` equal to the basis's with and without EB, for T+QU and for QU+QU.
+
+Spectra, beam and grid still come from the config: the file is data, not
+theory. Multipoles outside the basis range stay frozen in `N_h` at the
+writer's fiducial.

@@ -36,6 +36,15 @@ cosmocore.basis.harmonic_basis
    :show-inheritance:
    :no-index:
 
+cosmocore.basis.healpy_alm
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. automodule:: cosmocore.basis.healpy_alm
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :no-index:
+
 cosmocore.basis.pixel
 ^^^^^^^^^^^^^^^^^^^^^
 

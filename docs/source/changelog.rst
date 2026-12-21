@@ -43,13 +43,22 @@ Unreleased
 **Added:**
 
 * ``ALMSLike.save_data(path)`` writes the compressed data (``â``, ``N_h``,
-  the spectrum-independent offsets and the mode table) to an ``.npz`` file,
+  the spectrum-independent offsets and the mode table) to a FITS file,
   and ``ALMSLike(params, alm_data=path)`` reads them back: no maps, mask,
   noise covariance or basis are built, only the config's fields, spectra,
   beam and parameter grid. Full, marginal and conditional likelihoods match
   the run that wrote the file. Labels, spins, ``nside`` and ``do_cross`` must
   match the file. Multipoles outside the basis range stay folded into
   ``N_h`` at the fiducial used when the file was written (ADR-0021).
+* ``cosmocore.basis`` converts between the harmonic basis's real alm and
+  healpy's complex ``a_ℓm``: ``real_alm_to_healpy`` / ``healpy_to_real_alm``
+  for alm, ``real_cov_to_healpy`` / ``healpy_cov_to_real`` for the covariance
+  of ``[Re a_ℓm, Im a_ℓm]``, and ``real_cov_to_healpy_complex`` /
+  ``healpy_complex_cov_to_real`` for the pair ``⟨a a*⟩``, ``⟨a a⟩``.
+  ``mode_table`` names each row of ``V``. The basis's E and B are minus
+  healpy's. ``ALMSLike.get_healpy_alm()`` and
+  ``ALMSLike.get_healpy_N_h(complex_pair=False)`` apply them to the instance's
+  data, and ``ALMSLike.get_mode_table()`` gains a ``spin`` column.
 * ``ALMSLike(target=..., condition_on=...)``: the conditional likelihood of
   the ``target`` modes given the observed ``condition_on`` modes, through the
   Schur complement (ADR-0021 update). Modes in neither set are integrated out,
