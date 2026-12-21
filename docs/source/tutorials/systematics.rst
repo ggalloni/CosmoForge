@@ -5,7 +5,7 @@ CosmoForge has no function per systematic. It has one data model,
 
 .. code-block:: text
 
-   d = F [ A(β) (s + f) + B(β) n + t(β) ] + u,      u ~ N(0, Σ)
+   d = F [ A(β) (s + f) + B(β) n + t(β) + u ],      u ~ N(0, Σ)
 
 and every term of it maps onto an input you already have: the filter ``F`` is
 ``pixel_filter=``, a fixed pattern ``t`` with a flat prior on its amplitude is
