@@ -68,8 +68,7 @@ one ``Fisher`` and ``Spectra`` per map, because the iteration changes the ``Fish
 
    F at an iterated fiducial remembers the fluctuations of the data: a bin that fluctuated
    low looks more precise than it is, and a theory fit that uses this F comes out low (see
-   the numbers below). For a fit, call ``spectra.set_fiducial(theory)`` with the best-fit
-   theory, take F and the estimates from there, and refit until stable.
+   the numbers below). See :ref:`fitting-after-iterating`.
 
 Smoothing the output
 --------------------
@@ -87,6 +86,32 @@ Negative estimates are lifted to a small positive value and cross-spectra are re
 they exceed the auto-spectra. This fiducial follows the data more closely than the default,
 so a fit with its F is more biased: 9% low in EE and 19% in BB, against 2% and 4% with the
 default (QU, 28 multipoles, 3 µK·arcmin).
+
+.. _fitting-after-iterating:
+
+Fitting a theory afterwards
+---------------------------
+
+In a fit you have a theory, so take F there. ``spectra.set_fiducial(theory)`` gives the exact
+F and new estimates, at the price of a new computation. ``fisher.get_fisher_matrix_at(theory)``
+rescales the F you have, in milliseconds, which suits a fit that needs F at many points. Either
+way, refit until stable:
+
+.. code-block:: python
+
+   labels = [spectra.collection.spectra_manager.label_for_key(k)
+             for k in fisher.spectra_list]
+   q = spectra.get_power_spectra().ravel()
+   t = np.concatenate([shape[k][lmin:lmax + 1] for k in labels])  # shape: your C_ell
+
+   A = 1.0
+   for _ in range(10):
+       F = fisher.get_fisher_matrix_at({k: A * shape[k] for k in shape})
+       A = (t @ F @ q) / (t @ F @ t)                              # delta_ell = 1
+
+In our test both ways bring the bias on the amplitude below 0.5% in EE and BB. The rescaling
+is approximate, about 10% on the diagonal of F for spectra 30% away. Where noise dominates and
+the amplitude itself is poorly known, the loop is unstable: keep F at a fixed fiducial there.
 
 Using your own rule
 -------------------

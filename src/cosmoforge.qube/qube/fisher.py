@@ -53,7 +53,7 @@ from cosmocore import (
     write_out_matrix,
 )
 from cosmocore._mpi import MPI
-from qube.fiducial import SlotLayout
+from qube.fiducial import SlotLayout, fisher_at
 
 _WEIGHT_ZERO_THRESHOLD = 1e-30  # Skip derivative terms with negligible weight
 
@@ -921,6 +921,41 @@ class Fisher(Core, MPISharedMemoryMixin):
             new[target][window] = values[window]
         SlotLayout(self).check_covariance(new)
         return new
+
+    def get_fisher_matrix_at(self, cls: dict[str, np.ndarray]) -> np.ndarray | None:
+        """F at other spectra, rescaled from this run without a new one.
+
+        Use it as the inverse covariance when fitting a theory to bandpowers whose
+        fiducial was estimated from the data: evaluate it at the best fit, refit,
+        and repeat until stable. F at the estimated fiducial gives too much weight
+        to the bins that fluctuated low, and biases the fit low (Bond, Jaffe &
+        Knox 1998, sec. VI).
+
+        In each bin F is taken to scale with signal plus noise as it does on the
+        full sky, ``F ∝ (C_b + N_b)⁻²``, or its matrix form for several fields
+        (Hamimeche & Lewis 2008). ``C_b + N_b = F⁻¹ E[y]`` comes from this run.
+        It is exact when ``cls`` is the fiducial. :meth:`set_fiducial` gives the
+        exact F at the price of a new computation.
+
+        Parameters
+        ----------
+        cls : dict of numpy.ndarray
+            As in :meth:`set_fiducial`.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Same layout as :meth:`get_fisher_matrix`. ``None`` on worker ranks.
+        """
+        self._require_run()
+        if self.params.do_cross:
+            raise NotImplementedError(
+                "get_fisher_matrix_at needs one noise covariance; with do_cross=True "
+                "call set_fiducial(cls) and get_fisher_matrix() instead"
+            )
+        if self.rank != 0:
+            return None
+        return fisher_at(self, self._merge_fiducial(cls))
 
     # =========================================================================
     # Result Retrieval

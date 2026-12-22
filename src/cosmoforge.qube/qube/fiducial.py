@@ -258,3 +258,38 @@ def output_smoothing(spectra) -> dict[str, np.ndarray]:
     # A straight line between two covariances is made of covariances.
     new = [np.interp(ells, center, column) for column in layout.spectra(M).T]
     return layout.pack(np.transpose(new) / to_dl[:, None], cls)
+
+
+def _power(M: np.ndarray, power: float) -> np.ndarray:
+    e, U = np.linalg.eigh(M)
+    return (U * e[..., None, :] ** power) @ np.swapaxes(U, -1, -2)
+
+
+def fisher_at(fisher, cls: dict) -> np.ndarray:
+    """See :meth:`qube.Fisher.get_fisher_matrix_at`."""
+    layout = SlotLayout(fisher)
+    F, n_spec = fisher.fisher, len(layout.entries)
+
+    def per_bin(vector):
+        return layout.matrices(vector.reshape(n_spec, -1).T)
+
+    # F^-1 E[y] is signal plus noise in the bandpowers, at the fiducial.
+    total = np.linalg.solve(F, fisher.expected_y)
+    shift = layout.binned_vector(cls) - layout.binned_vector(fisher.fiducial_spectra)
+    T_fid, T_new = per_bin(total), per_bin(total + shift)
+    bad = np.linalg.eigvalsh(np.stack([T_fid, T_new])).min(axis=(0, 2)) <= 0
+    if bad.any():
+        raise ValueError(
+            f"Signal plus noise is not positive in bins {list(np.flatnonzero(bad))[:5]}: "
+            "the data hardly constrain them, or the spectra are too low there. F "
+            "cannot be rescaled; use set_fiducial(cls) instead."
+        )
+
+    # G^T T_fid^-1 G = T_new^-1, so F_new[E, E'] = F_fid[G E G^T, G E' G^T].
+    G = _power(T_fid, 0.5) @ _power(T_new, -0.5)
+    E = layout.matrices(np.eye(n_spec))[:, None]
+    image = layout.spectra(G @ E @ np.swapaxes(G, -1, -2))  # (spectrum, bin, spectrum)
+    B = np.block(
+        [[np.diag(image[s, :, t]) for s in range(n_spec)] for t in range(n_spec)]
+    )
+    return B.T @ F @ B

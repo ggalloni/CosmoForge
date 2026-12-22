@@ -48,6 +48,9 @@ Unreleased
 * ``Spectra.set_fiducial(cls)`` and ``Fisher.set_fiducial(cls)`` change the fiducial
   spectra of a completed run; ``fiducial_spectra`` holds the current ones.
 * ``Spectra.get_score()`` returns the gradient of the log-likelihood in the bandpowers.
+* ``Fisher.get_fisher_matrix_at(cls)`` rescales F to other spectra without a new run. Use
+  it at the best fit when fitting a theory to iterated bandpowers: F at an iterated
+  fiducial biases the fit low.
 * ``signal_operator=`` on ``Fisher``, ``Spectra``, ``PICSLike`` and
   ``ALMSLike``: a known linear operator ``A`` on the sky signal, such as a gain,
   polarisation angle or T→P leakage that varies over the sky, or an asymmetric
