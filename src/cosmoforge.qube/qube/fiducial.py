@@ -272,17 +272,37 @@ def _smoothing_cost(q, D, e, w):
     return length @ misfit, gradient
 
 
+def _reduce_crosses(C, signal_to_noise):
+    """Make ``C`` positive by reducing the cross-spectra of the noisiest slots.
+
+    Slots enter from the best measured on. Each one's crosses with those already
+    in are scaled down, if needed, to a multiple correlation of 0.999.
+    """
+    d = np.sqrt(np.diag(C))
+    K = C / np.outer(d, d)
+    order = np.argsort(-signal_to_noise)
+    for n in range(1, len(order)):
+        new, known = order[n], order[:n]
+        row = K[new, known]
+        squared = row @ np.linalg.solve(K[np.ix_(known, known)], row)
+        if squared > 0.999:
+            K[new, known] = K[known, new] = row * np.sqrt(0.999 / squared)
+    return K * np.outer(d, d)
+
+
 class OutputSmoothing:
     """The estimated spectra, smoothed, as the next fiducial (as in ECLIPSE).
 
     An ``update`` for :meth:`qube.Spectra.iterate_fiducial`. Each spectrum is
     smoothed as ``D_l`` by the rule of Bilbao-Ahedo et al. 2021 (app. C), which
-    trades the length of the curve against its distance from the estimates. Bins
-    are joined by straight lines in ``D_l``.
+    trades the length of the curve against its distance from the estimates. The
+    curve stays within 3 errors of each estimate, a limit the paper does not have.
+    Bins are joined by straight lines in ``D_l``.
 
     To keep a valid covariance, which the paper leaves open, an auto-spectrum is
     held above 2% of its error, and cross-spectra are reduced where they exceed
-    the auto-spectra. A cross-spectrum that is zero at every multipole stays zero.
+    the auto-spectra, those of the noisiest field first. A cross-spectrum that is
+    zero at every multipole stays zero.
 
     The result follows the estimates more closely than the default update, so F at
     this fiducial biases a later fit more. See
@@ -301,6 +321,7 @@ class OutputSmoothing:
         self.strength = strength
 
     def __call__(self, spectra) -> dict[str, np.ndarray]:
+        spectra._require_invertible_fisher()
         layout = SlotLayout(spectra.fisher_instance)
         cls, ells = spectra.fiducial_cls, layout.ells
         nbins = layout.bins.nbins
@@ -317,22 +338,27 @@ class OutputSmoothing:
         w = self.strength * np.linspace(0.5, 7, nbins - 1)
 
         smooth = np.empty_like(D)
+        signal_to_noise = np.empty((nbins, layout.n_slots))
         for s, ((a, b), *_) in enumerate(layout.entries):
             unit = np.median(e[s])
             args = (D[s] / unit, e[s] / unit, w)
             smooth[s] = minimize(_smoothing_cost, args[0], args, jac=True).x * unit
+            # The rule prefers a short curve to the points where D_l is steep and
+            # well measured, by many sigma.
+            smooth[s] = np.clip(smooth[s], D[s] - 3 * e[s], D[s] + 3 * e[s])
             if a == b:
                 smooth[s] = np.maximum(smooth[s], 0.02 * e[s])
+                signal_to_noise[:, a] = smooth[s] / e[s]
 
-        noisy = layout.to_matrices(smooth.T)
-        valid = np.zeros_like(noisy)
+        linked = np.zeros((layout.n_slots, layout.n_slots), dtype=bool)
         for block in _blocks(layout.matrices(cls)):
-            pick = np.ix_(range(nbins), block, block)
-            C = noisy[pick]
-            low = _min_correlation_eigenvalue(C)
-            keep = np.where(low < 0, 1 / (1 - np.minimum(low, 0)), 1.0)[:, None, None]
-            diagonal = C * np.eye(len(block))
-            valid[pick] = diagonal + keep * (C - diagonal)
+            linked[np.ix_(block, block)] = True
+        noisy = layout.to_matrices(smooth.T) * linked
+        valid = np.array([_reduce_crosses(*x) for x in zip(noisy, signal_to_noise)])
+        # Folding E_i B_j with B_i E_j again can undo it: then reduce all alike.
+        valid = layout.to_matrices(layout.spectra(valid))
+        low = np.minimum(_min_correlation_eigenvalue(valid), 0)[:, None, None]
+        valid = np.where(np.eye(layout.n_slots, dtype=bool), valid, valid / (1 - low))
 
         # A straight line between two covariances is made of covariances.
         x = np.clip(ells, center[0], center[-1])

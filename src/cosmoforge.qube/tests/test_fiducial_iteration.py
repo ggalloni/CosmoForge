@@ -14,7 +14,7 @@ from scipy.optimize import check_grad
 
 from cosmocore import Bins
 from qube import Fisher, OutputSmoothing, Spectra
-from qube.fiducial import _smoothing_cost
+from qube.fiducial import _reduce_crosses, _smoothing_cost
 
 NSIDE, LMAX, LMAX_SIGNAL, NOISE = 4, 8, 12, 0.01
 FIELDS = {
@@ -105,10 +105,10 @@ def _run(
     return spectra
 
 
-def _exact_maps(name, lmax_signal=LMAX_SIGNAL):
+def _exact_maps(name, lmax_signal=LMAX_SIGNAL, cls=None):
     """As many maps as pixels, with sample covariance S(_theory) + N exactly."""
     source = {"QU_T": "TQU", "T1=T2": "TT"}.get(name, name)
-    cls = _theory(source)
+    cls = _theory(source) if cls is None else cls
     if name == "T1=T2":
         cls = dict.fromkeys(cls, cls["T1T1"])
     run = _run(source, cls, path="pixel", lmax_signal=lmax_signal)
@@ -420,6 +420,26 @@ def test_smoothing_reaches_the_truth(name, delta_ell, convention):
             for c in (run.fiducial_cls, truth)
         )
         np.testing.assert_allclose(got, want, rtol=0.15)
+
+
+def test_smoothing_follows_a_steep_spectrum():
+    """D_l rising as l^2: the length of the curve must not win over the data."""
+    truth = _theory("T", tilt=2.0)
+    maps = _exact_maps("T", cls=truth)
+    run = _run("T", truth, maps=maps)
+    run.iterate_fiducial(OutputSmoothing())
+    error = run.get_error_bars() / np.sqrt(maps.shape[1])
+    off = np.abs(run.fiducial_cls["TT"][2 : LMAX + 1] - truth["TT"][2 : LMAX + 1])
+    assert (off < 3.1 * error).all()
+
+
+def test_a_noisy_slot_does_not_reduce_the_other_crosses():
+    C = np.array([[1.0, 0.5, 0.0], [0.5, 1.0, 0.3], [0.0, 0.3, 0.01]])
+    out = _reduce_crosses(C, np.array([10.0, 9.0, 0.02]))
+    np.testing.assert_allclose(out[:2, :2], C[:2, :2])
+    np.testing.assert_allclose(np.diag(out), np.diag(C))
+    assert 0 < out[1, 2] < 0.3
+    assert np.linalg.eigvalsh(out).min() > 0
 
 
 def test_smoothing_strength():

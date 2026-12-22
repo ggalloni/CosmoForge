@@ -69,7 +69,8 @@ Two things to know:
 * the fiducial follows the **mean** of the ``nsims`` maps. To treat each map on its
   own, run one ``Fisher`` and ``Spectra`` per map, because the iteration changes the
   ``Fisher`` it was given;
-* only ``lmin <= ℓ <= lmax`` moves. The signal outside stays at the first fiducial.
+* only ``lmin <= ℓ <= lmax`` moves. The signal outside stays at the first fiducial, so give
+  a realistic spectrum above ``lmax``: its power leaks into the estimates.
 
 Fitting a theory afterwards
 ---------------------------
@@ -112,8 +113,10 @@ The estimated spectra, smoothed, can be the next fiducial, as in ECLIPSE
 
 Any spins, cross-spectra, binning and output convention work. Negative estimates are
 lifted to a small positive value and cross-spectra are reduced where they exceed the
-auto-spectra, so the fiducial stays a valid covariance. A zero auto-spectrum is a fine
-start here; a cross-spectrum that is zero at every ℓ stays zero.
+auto-spectra, so the fiducial stays a valid covariance. An auto-spectrum may start from
+zero inside ``[lmin, lmax]``; a cross-spectrum that is zero at every ℓ stays zero.
+
+The curve stays within 3 errors of each estimate, a limit ECLIPSE does not have.
 
 The estimates are as good as with the default update, but this fiducial follows the
 fluctuations of the data more closely. A fit with F at this fiducial is therefore more
