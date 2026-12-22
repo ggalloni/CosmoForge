@@ -1457,7 +1457,8 @@ class Spectra(Core, MPISharedMemoryMixin):
         ----------
         update : callable, optional
             Called on rank 0 with this ``Spectra``; returns the next fiducial as
-            :meth:`Fisher.set_fiducial` takes it. ``fiducial_cls`` is read-only:
+            :meth:`Fisher.set_fiducial` takes it.
+            :class:`~qube.OutputSmoothing` is ready to use. ``fiducial_cls`` is read-only:
             build a new dict. The other ranks wait meanwhile, so under MPI it must
             not call a collective method. The bandpower window is one: take
             :meth:`Fisher.get_bandpower_window_function` before the iteration.

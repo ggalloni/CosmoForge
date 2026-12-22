@@ -10,9 +10,11 @@ from __future__ import annotations
 import healpy as hp
 import numpy as np
 import pytest
+from scipy.optimize import check_grad
 
 from cosmocore import Bins
-from qube import Fisher, Spectra
+from qube import Fisher, OutputSmoothing, Spectra
+from qube.fiducial import _smoothing_cost
 
 NSIDE, LMAX, LMAX_SIGNAL, NOISE = 4, 8, 12, 0.01
 FIELDS = {
@@ -388,6 +390,63 @@ def test_shared_fisher_moved_by_another_spectra():
     expected = one.get_score()
     two.set_fiducial(one.fiducial_cls)
     np.testing.assert_allclose(two.get_score(), expected)
+
+
+# ------------------------------------------------------------ output smoothing
+
+
+def test_smoothing_cost_gradient():
+    rng = np.random.default_rng(0)
+    q, D, e = rng.normal(size=9), rng.normal(size=9), rng.uniform(0.5, 2, 9)
+    w = np.linspace(0.5, 7, 8)
+    assert (
+        check_grad(*(lambda x, i=i: _smoothing_cost(x, D, e, w)[i] for i in (0, 1)), q)
+        < 1e-5
+    )
+
+
+@pytest.mark.parametrize("convention", ["Cl", "Dl"])
+@pytest.mark.parametrize("name,delta_ell", [("T", 1), ("QU", 3), ("TQU", 1), ("T", 7)])
+def test_smoothing_reaches_the_truth(name, delta_ell, convention):
+    """The autos are flat in D_l and the many maps leave little to smooth."""
+    truth = _theory(name)
+    start = _in_window(name, _theory(name, 0.7, 2.0), truth)
+    maps = _exact_maps(name)
+    run = _run(name, start, maps=maps, delta_ell=delta_ell, output_convention=convention)
+    run.iterate_fiducial(OutputSmoothing())
+    for slot in FIELDS[name]["labels"]:
+        got, want = (
+            c[2 * slot][2 : 2 + 7 // delta_ell * delta_ell]
+            for c in (run.fiducial_cls, truth)
+        )
+        np.testing.assert_allclose(got, want, rtol=0.15)
+
+
+def test_smoothing_strength():
+    run = _run("T", _theory("T"))
+    ell = np.arange(2, LMAX + 1)
+    rough = [
+        np.abs(np.diff(OutputSmoothing(k)(run)["TT"][ell] * ell * (ell + 1))).sum()
+        for k in (0, 1, 100)
+    ]
+    assert rough[0] > rough[1] > rough[2]
+    with pytest.raises(ValueError, match="strength"):
+        OutputSmoothing(-1)
+
+
+@pytest.mark.parametrize("name", ["TQU", "TT", "QUQU"])
+@pytest.mark.parametrize("delta_ell", [1, 3])
+def test_smoothing_stays_a_valid_covariance(name, delta_ell):
+    """One map without signal: negative autos and |C_XY| > sqrt(C_XX C_YY)."""
+    cls = _theory(name, cross=0.9)
+    npix = len(_run(name, cls, lmax_signal=LMAX).maps1)
+    maps = np.sqrt(NOISE / 2) * np.random.default_rng(1).standard_normal((npix, 1))
+    run = _run(name, cls, maps=maps, delta_ell=delta_ell, lmax_signal=LMAX)
+    assert run.get_power_spectra().min() < 0
+    for _ in range(4):  # set_fiducial checks every step
+        run.set_fiducial(OutputSmoothing()(run))
+    if name != "TT":
+        assert not run.fiducial_cls["EB" if name == "TQU" else "E1B1"].any()
 
 
 # ------------------------------------------------------------- F at a theory

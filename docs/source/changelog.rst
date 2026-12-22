@@ -46,7 +46,8 @@ Unreleased
   without a model of the fields, and leaves the estimates and their errors
   computed with the last one (ADR-0024). It takes Newton steps on the likelihood
   score in ``n_functions=4`` smooth functions of ℓ per spectrum, for any spins,
-  cross-spectra and binning. ``update=`` replaces the rule by your own;
+  cross-spectra and binning. ``update=`` replaces the rule by your own, or by
+  ``qube.OutputSmoothing()``, which feeds back the smoothed estimates as ECLIPSE does;
   ``max_iter`` and ``tol`` control the stop.
 * ``Spectra.set_fiducial(cls)`` and ``Fisher.set_fiducial(cls)`` change the
   fiducial spectra of a completed run, equal to a fresh run with them.

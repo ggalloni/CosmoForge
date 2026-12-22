@@ -20,8 +20,9 @@ The usual choices each fail somewhere:
   bins that fluctuated low get too much weight and later fits come out low
   (Bond, Jaffe & Knox 1998, sec. VI). In our test, 20% in EE and 55% in BB.
 - **Smooth the output and feed it back** (ECLIPSE, Bilbao-Ahedo et al. 2021).
-  Model-free, but any smoothing length is a guess, a smoothed negative bandpower
-  is not a covariance, and cross-spectra need a rule of their own. In our test
+  Model-free and widely known, but any smoothing length is a guess, a smoothed
+  negative bandpower is not a covariance, and cross-spectra need a rule of
+  their own. In our test
   the same fit was low by 9% in EE and 19% in BB.
 
 Test: QU, `nside` 16, 65% of the sky, 3 µK·arcmin, 60 skies (30 for the
@@ -62,7 +63,11 @@ A start far below the data is first rescaled by the amplitude the data give it. 
   fluctuation. In the test the fit is low by 2% in EE and 4% in BB. With only 7
   multipoles (TQU, `nside` 4) four functions do follow the data: 40% low.
 
-`update=` replaces the rule by the user's own (a smoothing, a fitted model).
+`update=` replaces the rule by the user's own, such as a fitted model.
+`OutputSmoothing` is one ready to use: the ECLIPSE smoothing of the estimates in
+`D_ℓ`, with bins joined by straight lines, autos held above 2% of their error and
+cross-spectra shrunk until each `C_ℓ` is a covariance. It is not the default,
+because F there biases later fits more (see Context).
 
 ### 4. F for a fit is evaluated at the fitted theory
 

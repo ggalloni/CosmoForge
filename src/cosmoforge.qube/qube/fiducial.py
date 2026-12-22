@@ -8,6 +8,7 @@ any set of fields and cross-spectra follows the same algebra.
 from __future__ import annotations
 
 import numpy as np
+from scipy.optimize import minimize
 
 from cosmocore.conventions.cmb import _SLOT_INDEX_WITHIN_COMPONENT, _slot_offsets
 
@@ -33,7 +34,8 @@ class SlotLayout:
         }
         self.ells = np.arange(params.lmin, params.lmax + 1)
         self.bins = fisher.bins
-        self.shape_w = self.bins.shape_weights(getattr(params, "output_convention", "Cl"))
+        w = self.bins.shape_weights(getattr(params, "output_convention", "Cl"))
+        self.shape_w = w[np.minimum(self.ells, len(w) - 1)]  # w ends at the last bin
 
         def slots(key):
             return tuple(
@@ -89,6 +91,13 @@ class SlotLayout:
             M[:, a, b] = M[:, b, a] = np.asarray(cls[label], dtype=float)[self.ells]
         return M
 
+    def pack(self, M: np.ndarray, cls: dict) -> dict[str, np.ndarray]:
+        """Inverse of :meth:`matrices`; the other multipoles come from ``cls``."""
+        out = {label: values.copy() for label, values in cls.items()}
+        for label, (a, b) in self.label_slots.items():
+            out[label][self.ells] = M[:, a, b]
+        return out
+
     def spectra(self, M: np.ndarray) -> np.ndarray:
         """Slot matrices ``(..., n_slots, n_slots)`` to ``(..., n_spectra)``."""
         return np.stack(
@@ -106,8 +115,7 @@ class SlotLayout:
 
     def bandpowers(self, per_ell: np.ndarray) -> np.ndarray:
         """``(n_ell, ...)`` to ``(n_bins, ...)``: the amplitude of the bin shape."""
-        w = self.shape_w[np.minimum(self.ells, len(self.shape_w) - 1)]
-        scaled = per_ell / w.reshape((-1,) + (1,) * (per_ell.ndim - 1))
+        scaled = per_ell / self.shape_w.reshape((-1,) + (1,) * (per_ell.ndim - 1))
         lmin = self.ells[0]
         return np.stack(
             [
@@ -138,6 +146,7 @@ def _blocks(M: np.ndarray) -> list[list[int]]:
     d = np.sqrt(np.einsum("laa->la", M))
     # Relative cut: rounding must not link slots that no spectrum links.
     linked = np.any(np.abs(M) > 1e-10 * d[:, :, None] * d[:, None, :], axis=0)
+    linked |= np.eye(len(linked), dtype=bool)  # also a slot with no power yet
     for _ in range(len(linked)):
         linked = (linked.astype(int) @ linked.astype(int)) > 0
     return [list(g) for g in sorted({tuple(np.flatnonzero(row)) for row in linked})]
@@ -176,7 +185,7 @@ class SmoothScaling:
         if isinstance(self._total, float):  # first call
             scale = self._start_amplitude(layout, M, F, score)
             if (scale != 1).any():
-                return self._pack(M * scale[:, None] * scale, layout, cls)
+                return layout.pack(M * scale[:, None] * scale, cls)
 
         # Constant beyond the bins, where no data constrain the functions.
         low, high = min(layout.bins.lmins), max(layout.bins.lmaxs)
@@ -219,7 +228,7 @@ class SmoothScaling:
                 break
             shrink *= 2
         self._total = self._total + step / shrink
-        return self._pack(new, layout, cls)
+        return layout.pack(new, cls)
 
     @staticmethod
     def _start_amplitude(layout, M, F, score) -> np.ndarray:
@@ -238,13 +247,6 @@ class SmoothScaling:
         return scale
 
     @staticmethod
-    def _pack(new, layout, cls) -> dict[str, np.ndarray]:
-        out = {label: values.copy() for label, values in cls.items()}
-        for label, (a, b) in layout.label_slots.items():
-            out[label][layout.ells] = new[:, a, b]
-        return out
-
-    @staticmethod
     def _check(M, layout, cls):
         for label, (a, b) in layout.label_slots.items():
             bad = layout.ells[M[:, a, a] <= 0] if a == b else ()
@@ -255,6 +257,92 @@ class SmoothScaling:
                     "spectrum, for example a flat one."
                 )
         layout.check_covariance(M)
+
+
+def _smoothing_cost(q, D, e, w):
+    """Eqs. C.1-C.3 of Bilbao-Ahedo et al. 2021, and the gradient in ``q``."""
+    step, r = np.diff(q), (q - D) / e
+    s = e[1:] ** 2 + e[:-1] ** 2
+    length = step**2 / s + 1
+    misfit = w + 0.5 * (r[1:] ** 2 + r[:-1] ** 2)
+    along = 2 * step / s * misfit
+    gradient = np.zeros_like(q)
+    gradient[1:] += along + length * r[1:] / e[1:]
+    gradient[:-1] += -along + length * r[:-1] / e[:-1]
+    return length @ misfit, gradient
+
+
+class OutputSmoothing:
+    """The estimated spectra, smoothed, as the next fiducial (as in ECLIPSE).
+
+    An ``update`` for :meth:`qube.Spectra.iterate_fiducial`. Each spectrum is
+    smoothed as ``D_l`` by the rule of Bilbao-Ahedo et al. 2021 (app. C), which
+    trades the length of the curve against its distance from the estimates. Bins
+    are joined by straight lines in ``D_l``.
+
+    To keep a valid covariance, which the paper leaves open, an auto-spectrum is
+    held above 2% of its error, and cross-spectra are reduced where they exceed
+    the auto-spectra. A cross-spectrum that is zero at every multipole stays zero.
+
+    The result follows the estimates more closely than the default update, so F at
+    this fiducial biases a later fit more. See
+    :meth:`qube.Fisher.get_fisher_matrix_at`.
+
+    Parameters
+    ----------
+    strength : float
+        Multiplies the weights of the paper, which grow from 0.5 at the lowest
+        multipole to 7 at the highest. Larger is smoother; 0 only fits the points.
+    """
+
+    def __init__(self, strength: float = 1.0):
+        if not strength >= 0:
+            raise ValueError(f"strength must be >= 0, got {strength}")
+        self.strength = strength
+
+    def __call__(self, spectra) -> dict[str, np.ndarray]:
+        layout = SlotLayout(spectra.fisher_instance)
+        cls, ells = spectra.fiducial_cls, layout.ells
+        nbins = layout.bins.nbins
+        F, score = spectra.fisher_instance.get_fisher_matrix(), spectra.get_score()
+        covariance = np.linalg.inv(F) / len(score)  # of the mean over the maps
+        q = layout.binned_vector(cls) + np.linalg.solve(F, score.mean(axis=0))
+
+        to_dl = np.maximum(ells * (ells + 1), 1) / (2 * np.pi)
+        # D_b such that a flat D_l = D_b in the bin has the bandpower q_b.
+        factor = 1 / layout.bandpowers(1 / to_dl)
+        center = layout.bandpowers(ells * layout.shape_w)
+        D = q.reshape(-1, nbins) * factor
+        e = np.sqrt(np.diag(covariance)).reshape(-1, nbins) * factor
+        w = self.strength * np.linspace(0.5, 7, nbins - 1)
+
+        smooth = np.empty_like(D)
+        for s, ((a, b), *_) in enumerate(layout.entries):
+            unit = np.median(e[s])
+            args = (D[s] / unit, e[s] / unit, w)
+            smooth[s] = minimize(_smoothing_cost, args[0], args, jac=True).x * unit
+            if a == b:
+                smooth[s] = np.maximum(smooth[s], 0.02 * e[s])
+
+        noisy = layout.to_matrices(smooth.T)
+        valid = np.zeros_like(noisy)
+        for block in _blocks(layout.matrices(cls)):
+            pick = np.ix_(range(nbins), block, block)
+            C = noisy[pick]
+            low = _min_correlation_eigenvalue(C)
+            keep = np.where(low < 0, 1 / (1 - np.minimum(low, 0)), 1.0)[:, None, None]
+            diagonal = C * np.eye(len(block))
+            valid[pick] = diagonal + keep * (C - diagonal)
+
+        # A straight line between two covariances is made of covariances.
+        x = np.clip(ells, center[0], center[-1])
+        right = np.clip(np.searchsorted(center, x), min(1, nbins - 1), nbins - 1)
+        left = np.maximum(right - 1, 0)
+        t = ((x - center[left]) / np.maximum(center[right] - center[left], 1e-12))[
+            :, None, None
+        ]
+        new = (1 - t) * valid[left] + t * valid[right]
+        return layout.pack(new / to_dl[:, None, None], cls)
 
 
 def fisher_at(fisher, cls: dict) -> np.ndarray:
