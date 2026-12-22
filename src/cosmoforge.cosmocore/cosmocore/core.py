@@ -759,6 +759,11 @@ class Core(ABC):
         # Injected cls_data wins (ADR-0017); set_cls falls back to the
         # inputclfile path when this is None.
         self.collection.set_cls(cls_data=self._injected_cls_data, lmax=lmax)
+        # Before setup_beams smooths the stored spectra in place.
+        self.fiducial_cls = {
+            label: values.copy()
+            for label, values in self.collection.spectra_manager._cls_dict.items()
+        }
 
     def setup_beams(self, lmax: int | None = None):
         """

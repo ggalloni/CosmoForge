@@ -42,6 +42,20 @@ Unreleased
 
 **Added:**
 
+* ``Spectra.iterate_fiducial()`` brings the fiducial spectra to the data
+  without a model of the fields, and leaves the estimates and their errors
+  computed with the last one (ADR-0024). It takes Newton steps on the likelihood
+  score in ``n_functions=4`` smooth functions of ℓ per spectrum, for any spins,
+  cross-spectra and binning. ``update=`` replaces the rule by your own;
+  ``max_iter`` and ``tol`` control the stop.
+* ``Spectra.set_fiducial(cls)`` and ``Fisher.set_fiducial(cls)`` change the
+  fiducial spectra of a completed run, equal to a fresh run with them.
+  ``fiducial_cls`` holds the current ones.
+* ``Spectra.get_score()`` returns the gradient of the log-likelihood in the
+  bandpowers.
+* ``Fisher.get_fisher_matrix_at(cls)`` rescales F to other spectra without a new
+  run. Use it at the best fit as the inverse covariance when fitting a theory to
+  iterated bandpowers: F at an iterated fiducial biases the fit low.
 * ``signal_operator=`` on ``Fisher``, ``Spectra``, ``PICSLike`` and
   ``ALMSLike``: a known linear operator ``A`` on the sky signal, such as a gain,
   polarisation angle or T→P leakage that varies over the sky, or an asymmetric

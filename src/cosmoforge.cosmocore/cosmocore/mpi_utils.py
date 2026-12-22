@@ -82,6 +82,17 @@ class MPISharedMemoryMixin:
         comm_node.Barrier()
         return shared
 
+    def _refill_shared(self, shared: np.ndarray, arr: np.ndarray | None) -> None:
+        """Overwrite an array from :meth:`_shared_array` with rank 0's ``arr``.
+
+        Reuses the window, so a loop does not allocate one per pass. Collective.
+        """
+        if self.rank == 0:
+            shared[:] = arr
+        if self._shared_comm.Get_rank() == 0:
+            self._inter_node_comm.Bcast(shared, root=0)
+        self.comm.Barrier()
+
     def _cleanup_shared(self) -> None:
         """Free all shared-memory windows and split communicators.
 

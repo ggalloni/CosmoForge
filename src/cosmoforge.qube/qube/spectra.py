@@ -52,6 +52,7 @@ from __future__ import annotations
 import os
 import time
 import typing
+import warnings
 from contextlib import nullcontext
 
 import numpy as np
@@ -74,6 +75,7 @@ from cosmocore._mpi import MPI
 from cosmocore.basics import eigh
 from cosmocore.settings import InputParams
 from qube import Fisher
+from qube.fiducial import SlotLayout, SmoothScaling
 from qube.fisher import _basis_path_label
 
 
@@ -448,6 +450,7 @@ class Spectra(Core, MPISharedMemoryMixin):
             "basis_manager",
             "pixel_filter",
             "signal_operator",
+            "fiducial_cls",
         ]
         for attr in attrs:
             val = getattr(self.fisher_instance, attr, None)
@@ -1370,6 +1373,143 @@ class Spectra(Core, MPISharedMemoryMixin):
 
         # Finalize
         self.comm.Barrier()
+
+    # =========================================================================
+    # Iterating the fiducial (ADR-0024)
+    # =========================================================================
+
+    def set_fiducial(self, cls: dict[str, np.ndarray]) -> None:
+        """Change the fiducial spectra and redo the estimate with them.
+
+        Updates the Fisher through :meth:`Fisher.set_fiducial`, which documents
+        ``cls``, then recomputes the bandpowers if :meth:`run` was called.
+        Collective: call it on every MPI rank.
+        """
+        self.fisher_instance.set_fiducial(cls)
+        self._reuse_fisher_components()
+        if self.qml_results is None:
+            return
+        self.inv_fisher_sqrt = None
+        self.setup_fisher_inversion()
+        self.invfisher, self.fisher_normalized = self.comm.bcast(
+            (self.invfisher, self.fisher_normalized), root=0
+        )
+        self.compute()
+
+    def get_score(self) -> np.ndarray | None:
+        """Gradient of the log-likelihood in each bandpower, at the fiducial.
+
+        ``½ dᵀC⁻¹P_bC⁻¹d − ½ tr(P_b C⁻¹)``: the raw estimate minus all it is
+        expected to contain, noise and signal, including the signal outside
+        ``[lmin, lmax]``. ``F⁻¹`` times it is the Newton step towards the
+        maximum-likelihood bandpowers. With ``do_cross=True`` the expectation is
+        that of the signal the two maps share; the result has zero mean at the
+        true spectra but is not the gradient of a likelihood.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Shape ``(nsims, n_params)``, the layout of ``qml_results``.
+            ``None`` on worker ranks.
+        """
+        if self.qml_results is None:
+            raise RuntimeError("Call run() before get_score().")
+        if self.params.do_cross and self.basis_manager is not None:
+            raise NotImplementedError(
+                "get_score with do_cross=True needs the traditional path (basis=False)"
+            )
+        if self.rank != 0:
+            return None
+        y = self.qml_results
+        if not self.params.do_cross and getattr(self.params, "remove_nb", False):
+            y = y + self.qml_noise_bias
+        return y - self.fisher_instance.expected_y
+
+    def iterate_fiducial(
+        self,
+        update: typing.Callable[[Spectra], dict[str, np.ndarray]] | None = None,
+        *,
+        n_functions: int = 4,
+        max_iter: int = 10,
+        tol: float = 0.1,
+    ) -> dict[str, np.ndarray]:
+        """Bring the fiducial spectra to the data, then estimate with them.
+
+        A wrong fiducial leaves the estimates unbiased but makes them noisier
+        and, above all, their quoted errors wrong. This repeats: update the
+        fiducial, recompute F and the bandpowers. When it returns, every accessor
+        refers to the last fiducial.
+
+        The default update needs no model of the fields: it multiplies the
+        starting spectra by a few smooth functions of ℓ and moves their
+        coefficients by Newton steps on :meth:`get_score`. Any positive starting
+        spectrum works, for example a flat one. To follow your own rule instead,
+        pass ``update``, or write the loop around :meth:`set_fiducial`.
+
+        Parameters
+        ----------
+        update : callable, optional
+            Called on rank 0 with this ``Spectra``; returns the next fiducial as
+            :meth:`Fisher.set_fiducial` takes it.
+        n_functions : int
+            Smooth functions per spectrum in the default update. More follow the
+            shape better, but let F follow the fluctuations of the data.
+        max_iter : int
+            Largest number of updates.
+        tol : float
+            Stop when an update moves the fiducial by less than ``tol`` standard
+            deviations, all bandpowers together. A ``UserWarning`` says when
+            ``max_iter`` came first.
+
+        Returns
+        -------
+        dict of numpy.ndarray
+            The final fiducial, also at :attr:`fiducial_cls`.
+
+        Notes
+        -----
+        The fiducial follows the mean of the ``nsims`` maps. To treat each map
+        on its own, run one ``Spectra`` per map.
+
+        To fit a theory to the result, take the inverse covariance from
+        :meth:`Fisher.get_fisher_matrix_at` at that theory. F at the iterated
+        fiducial still remembers the fluctuations of the data and biases the fit
+        low by a fraction of its error.
+        """
+        if self.qml_results is None:
+            self.run()
+        rule = SmoothScaling(n_functions) if update is None else update
+        step = np.inf
+        for i in range(max_iter):
+            cls, error = None, None
+            if self.rank == 0:
+                try:
+                    cls = rule(self)
+                except Exception as exc:  # re-raised on every rank below
+                    error = exc
+            error = self.comm.bcast(error, root=0)
+            if error is not None:
+                raise error
+            before = getattr(self, "fiducial_cls", None)  # rank 0 only at first
+            self.set_fiducial(cls)
+            if self.rank == 0:
+                layout = SlotLayout(self.fisher_instance)
+                move = layout.binned_vector(self.fiducial_cls)
+                move -= layout.binned_vector(before)
+                step = float(np.sqrt(move @ self.fisher_instance.fisher @ move))
+                self.log(f"Fiducial update {i + 1}: moved by {step:.3f} sigma", level=2)
+            step = self.comm.bcast(step, root=0)
+            if step < tol:
+                break
+        else:
+            if self.rank == 0:
+                warnings.warn(
+                    f"The fiducial still moved by {step:.2f} sigma after {max_iter} "
+                    f"updates (tol={tol}).",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        return self.fiducial_cls
 
     def _broadcast_variables(self):
         """Broadcast essential data from master to all MPI worker processes."""
