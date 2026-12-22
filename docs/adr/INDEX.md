@@ -21,7 +21,7 @@ agent-facing convention that governs when an ADR should be written.
 
 
 ### Likelihoods
-- [ADR-0021 — Likelihoods are modules on a shared base; the alm likelihood refuses a singular M](0021-likelihoods-as-modules-on-a-shared-base.md). `BaseLikelihood` owns the grid/MPI/I/O workflow; `PICSLike` and `ALMSLike` are modules of `picslike`. `ALMSLike` reproduces PICSLike's `χ²` and `ln L` exactly, also when `V N⁻¹ Vᵀ` is singular; only `â`, `N_h` and marginals then raise.
+- [ADR-0021 — Likelihoods are modules on a shared base; the alm likelihood refuses a singular M](0021-likelihoods-as-modules-on-a-shared-base.md). `BaseLikelihood` owns the grid/MPI/I/O workflow; `PICSLike` and `ALMSLike` are modules of `picslike`. `ALMSLike` reproduces PICSLike's `χ²` and `ln L` exactly, also when `V N⁻¹ Vᵀ` is singular to working precision; only `â` and `N_h` then raise.
 
 ### Systematics and foregrounds
 - [ADR-0022 — A data model for systematics and foregrounds, served by generic QML accessors](0022-systematics-data-model.md). Systematics and foregrounds are placed in `d = F[A(s+f) + Bn + t + u]`, a documented concept mapped onto existing inputs, with the conditions for an unbiased and optimal estimate. No systematic-specific API: `Fisher` exposes the QML kernel, derivatives, model covariance (`MapSet`) and `to_analysis_space`, and the docs carry the bias/sandwich recipe. `signal_operator` followed in ADR-0023.

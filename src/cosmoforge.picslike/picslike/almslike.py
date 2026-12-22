@@ -18,16 +18,17 @@ The bracket does not depend on the spectra.
 ``N`` is the basis's effective noise (it includes ``S_fixed`` when the basis
 splits the multipole range).
 
-``â`` and ``N_h`` exist only when ``M`` is well conditioned: at most as many
-modes as active pixels, and no mode removed by a mask or ``pixel_filter``. The
-likelihood itself does not need them. With ``R = Λ^{1/2}``, the same number is
+``â`` and ``N_h`` can be computed only when ``M`` is well conditioned, which
+depends on the mask and ``lmax`` together. The likelihoods do not need them.
+With ``R = Λ^{1/2}``, the same number is
 
     dᵀ C⁻¹ d + ln|C| = dᵀ N⁻¹ d − (R b)ᵀ (I + R M R)⁻¹ (R b)
                        + ln|N| + ln|I + R M R|,
 
 which only needs ``M`` and ``b`` and holds for a singular ``M``. :class:`ALMSLike`
-evaluates and saves this form; ``â`` and ``N_h`` are derived from it when asked
-for, or when ``target`` needs them. Its ``χ²`` and ``ln L`` equal
+evaluates this form; ``â`` and ``N_h`` are derived only when asked for. Marginals
+over a subset of modes come from a triangular root of ``M`` and stay exact where
+``N_h`` cannot be computed. Its ``χ²`` and ``ln L`` equal
 :class:`picslike.PICSLike`'s on the same harmonic basis.
 """
 
@@ -39,7 +40,8 @@ from types import SimpleNamespace
 import healpy as hp
 import numpy as np
 from astropy.io import fits
-from scipy.linalg.lapack import dpocon
+from scipy.linalg import solve_triangular
+from scipy.linalg.lapack import dpocon, dtrcon
 from scipy.sparse import csr_matrix
 
 from cosmocore import cholesky_factor, cholesky_solve, mask_fingerprint
@@ -52,6 +54,12 @@ from cosmocore.basis import (
 from cosmocore.basis.harmonic_basis import HarmonicBasisBuilder
 
 from .base import BaseLikelihood
+
+
+def _triangularise(white: np.ndarray, n: int, k: int) -> tuple:
+    """QR of ``[A | z1 | (z2)]``: triangular ``A`` and rotated ``z``, same products."""
+    root = np.linalg.qr(white, mode="r")[:n]
+    return root[:, :n], root[:, n : n + k], root[:, -k:]
 
 
 class ALMSLike(BaseLikelihood):
@@ -75,8 +83,8 @@ class ALMSLike(BaseLikelihood):
     on their own scale, not PICSLike's. See :meth:`select_modes` for the
     selector forms and :meth:`get_mode_table` for what each mode is.
 
-    :meth:`save_data` writes ``M``, ``b``, ``dᵀN⁻¹d``, ``ln|N|`` and the mode
-    table to a FITS file. ``alm_data=<file>`` reads them back instead of building
+    :meth:`save_data` writes a triangular root of ``M``, ``dᵀN⁻¹d``, ``ln|N|`` and the
+    mode table to a FITS file. ``alm_data=<file>`` reads them back instead of building
     them: no maps, mask, noise covariance or basis are needed, only the
     config's fields, spectra, beam and parameter grid. A ``pixel_filter`` or
     ``signal_operator`` is already inside the saved data, so neither can be
@@ -84,7 +92,7 @@ class ALMSLike(BaseLikelihood):
     """
 
     _DATA_VERSION = 2
-    _MIN_RCOND = 1e-12  # below it, inverting M leaves too few digits in N_h
+    _MIN_RCOND = 1e-12  # reciprocal condition number an inversion must have
 
     def __init__(
         self,
@@ -102,6 +110,7 @@ class ALMSLike(BaseLikelihood):
             raise ValueError("condition_on needs a target to condition.")
         self._target = target
         self._condition_on = condition_on
+        self._invalidate_data_cache()
         super().__init__(params, basis, *args, **kwargs)
         if (self._basis_config or {}).get("method") != "harmonic":
             raise ValueError(f"ALMSLike needs basis method 'harmonic'; got {basis!r}.")
@@ -119,38 +128,83 @@ class ALMSLike(BaseLikelihood):
             self._injected_mask = np.ones((npix, self.params.nfields))
 
     def _invalidate_data_cache(self) -> None:
+        self._root_cache = None
         self._info_cache = None
         self._alm_cache = None
         self._target_idx = None
         self._given_idx = None
+        self._mode_groups = {}
+        self._sector_cache = {}
         self._cond_cache = None
 
-    def _info_data(self) -> tuple:
-        """Return ``(M, b1, b2, dᵀN⁻¹d, ln|N|)``, cached. Exists for any mask."""
-        if getattr(self, "_info_cache", None) is not None:
-            return self._info_cache
+    def _root_data(self) -> tuple:
+        """Return ``(A, z1, z2, dᵀN⁻¹d, ln|N|)``, cached. Exists for any mask.
+
+        ``A`` is triangular with ``AᵀA = M`` and ``Aᵀz = b``, from the QR
+        factorisation of the noise-whitened ``Vᵀ``. Its condition number is the
+        square root of ``M``'s, so modes the mask hides keep their digits.
+        """
+        if self._root_cache is not None:
+            return self._root_cache
         if getattr(self, "_alm_file", None) is not None:
             return self._read_data()
         bm = self.basis_manager
-        d1 = self.maps1
-        d2 = self.maps2 if self.params.do_cross else d1
-        b1 = bm._V_N_inv @ d1
-        b2 = bm._V_N_inv @ d2 if self.params.do_cross else b1
-        d_Ninv_d = np.einsum("in,in->n", d1, cholesky_solve(bm._N_chol, d2))
-        self._info_cache = (bm._V_Ninv_VT, b1, b2, d_Ninv_d, float(bm._log_det_N))
+        whiten = [bm._V.T, self.maps1]
+        if self.params.do_cross:
+            whiten.append(self.maps2)
+        white = solve_triangular(bm._N_chol[0], np.hstack(whiten), lower=True)
+        n, k = len(bm._V), self.maps1.shape[1]
+        w1, w2 = white[:, n : n + k], white[:, -k:]
+        d_Ninv_d = np.einsum("in,in->n", w1, w2)
+        A, z1, z2 = _triangularise(white, n, k)
+        self._root_cache = (A, z1, z2, d_Ninv_d, float(bm._log_det_N))
+        return self._root_cache
+
+    def _info_data(self) -> tuple:
+        """Return ``(M, b1, b2, dᵀN⁻¹d, ln|N|)``, cached. Exists for any mask."""
+        if self._info_cache is None:
+            A, z1, z2, d_Ninv_d, log_det_N = self._root_data()
+            self._info_cache = (A.T @ A, A.T @ z1, A.T @ z2, d_Ninv_d, log_det_N)
         return self._info_cache
+
+    def _marginal_data(self, keep: np.ndarray) -> tuple:
+        """:meth:`_info_data` of the modes ``keep``, every other mode integrated out.
+
+        A QR factorisation with the other modes first leaves ``keep``'s own ``A``
+        in the last block, so neither ``M`` nor ``N_h`` is inverted.
+        """
+        A, z1, z2, _, _ = self._root_data()
+        n, k = A.shape[1], z1.shape[1]
+        drop = np.setdiff1d(np.arange(n), keep)
+        rcond = 0.0
+        if len(A) == n:
+            A, z1, z2 = _triangularise(np.hstack([A[:, drop], A[:, keep], z1, z2]), n, k)
+            rcond = dtrcon(A / np.linalg.norm(A, axis=0))[0]  # noise-unit free
+        if rcond < self._MIN_RCOND:
+            raise ValueError(
+                f"The mask or pixel_filter leaves some of the {n} modes the basis "
+                f"keeps without any data (1/cond = {rcond:.0e}), so target cannot "
+                "separate them from the others. Lower lmax or widen the mask; the "
+                "full likelihood (no target) does not need this."
+            )
+        q = len(drop)
+        A, z1, z2 = A[q:, q:], z1[q:], z2[q:]
+        log_det_M = 2.0 * float(np.sum(np.log(np.abs(np.diag(A)))))
+        chi2 = np.einsum("in,in->n", z1, z2)
+        return A.T @ A, A.T @ z1, A.T @ z2, chi2, -log_det_M
 
     def _alm_data(self) -> tuple:
         """Return ``(â1, â2, N_h, chi2_offset, logdet_offset)``, cached.
 
         Raises ``ValueError`` when ``M`` cannot be inverted.
         """
-        if getattr(self, "_alm_cache", None) is not None:
+        if self._alm_cache is not None:
             return self._alm_cache
         M, b1, b2, d_Ninv_d, log_det_N = self._info_data()
         why = (
-            "the alm estimate and N_h do not exist. Lower lmax or widen the mask; "
-            "the full likelihood (no target) does not need them."
+            "the alm estimate and N_h cannot be computed reliably. This depends on "
+            "the mask and lmax together: lower lmax or widen the mask. The "
+            "likelihoods, target and condition_on included, do not need them."
         )
         if getattr(self, "_alm_file", None) is None and len(M) > len(self.maps1):
             raise ValueError(
@@ -164,8 +218,8 @@ class ALMSLike(BaseLikelihood):
         if rcond < self._MIN_RCOND:
             raise ValueError(
                 f"V N^-1 V^T is not positive definite to working precision (1/cond = "
-                f"{rcond:.0e}), because the mask or pixel_filter removes harmonic "
-                f"modes the basis keeps: {why}"
+                f"{rcond:.0e}), because the mask or pixel_filter hides almost all "
+                f"of some modes the basis keeps: {why}"
             )
         N_h = cholesky_solve(M_chol, np.eye(len(M)))
         log_det_M = 2.0 * float(np.sum(np.log(np.diag(M_chol[0]))))
@@ -182,19 +236,20 @@ class ALMSLike(BaseLikelihood):
     def save_data(self, path) -> None:
         """Write the compressed data and the mode table to a FITS file.
 
-        HDUs: ``M`` (``V N⁻¹ Vᵀ``), ``B1`` (``V N⁻¹ d``; and ``B2`` when cross),
-        ``DND`` (``dᵀN⁻¹d``, one per simulation) and ``MODES`` (label, spin, ell,
-        m per row); the primary header holds ``ln|N|``, the config identity and
-        the alm convention (see :mod:`cosmocore.basis.healpy_alm`). They exist
-        for any mask; when ``M`` is invertible, ``N_h = M⁻¹`` and ``â = N_h B1``.
-        Read it back with ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
+        HDUs: ``A`` (triangular, ``AᵀA = M = V N⁻¹ Vᵀ``), ``Z1``
+        (``AᵀZ1 = b = V N⁻¹ d``; and ``Z2`` when cross), ``DND`` (``dᵀN⁻¹d``, one per
+        simulation) and ``MODES`` (label, spin, ell, m per row);
+        the primary header holds ``ln|N|``, the config identity and the alm convention
+        (see :mod:`cosmocore.basis.healpy_alm`). They exist for any mask; when ``M`` is
+        invertible, ``N_h = M⁻¹`` and ``â = N_h b``. Read it back with
+        ``ALMSLike(config, alm_data=path)``. Only rank 0 writes.
         """
-        data = self._info_data()
+        data = self._root_data()
         if self.rank == 0:
             self._write_fits(path, *data)
         self.comm.Barrier()  # nobody reads the file before it is complete
 
-    def _write_fits(self, path, M, b1, b2, d_Ninv_d, log_det_N) -> None:
+    def _write_fits(self, path, A, z1, z2, d_Ninv_d, log_det_N) -> None:
         labels, spins = self._labels_and_spins()
         if getattr(self, "_alm_file", None) is None:
             bm = self.basis_manager
@@ -210,7 +265,7 @@ class ALMSLike(BaseLikelihood):
         head["LABELS"] = ",".join(labels)
         head["SPINS"] = ",".join(map(str, spins))
         head["LOGDETN"] = (log_det_N, "ln|N|, spectrum independent")
-        head["SIGNALOP"] = (has_operator, "signal_operator is inside B1 and M")
+        head["SIGNALOP"] = (has_operator, "signal_operator is inside Z1 and A")
         head["LMIN"], head["LMAX"] = (
             (int(layout[0]), "basis lmin"),
             (int(layout[1]), "basis lmax"),
@@ -222,13 +277,14 @@ class ALMSLike(BaseLikelihood):
         head["COMMENT"] = "Rows are real alm: m=0, then cos and sin rows per |m|."
         head["COMMENT"] = "healpy: a_l0 = s r_l0, a_lm = s (r_cos - i r_sin)/sqrt(2),"
         head["COMMENT"] = "s = +1 for spin 0, -1 for E and B."
-        head["COMMENT"] = "M = V N^-1 V^T, B1 = V N^-1 d, DND = d^T N^-1 d."
-        head["COMMENT"] = "If M is invertible: N_h = M^-1 is cov(noise) of a = N_h B1."
-        hdus = [fits.PrimaryHDU(header=head), fits.ImageHDU(b1, name="B1")]
+        head["COMMENT"] = "A^T A = M = V N^-1 V^T, A^T Z1 = b = V N^-1 d."
+        head["COMMENT"] = "DND = d^T N^-1 d."
+        head["COMMENT"] = "If M is invertible: N_h = M^-1 is cov(noise) of a = N_h b."
+        hdus = [fits.PrimaryHDU(header=head), fits.ImageHDU(z1, name="Z1")]
         if self.params.do_cross:
-            hdus.append(fits.ImageHDU(b2, name="B2"))
+            hdus.append(fits.ImageHDU(z2, name="Z2"))
         hdus += [
-            fits.ImageHDU(M, name="M"),
+            fits.ImageHDU(A, name="A"),
             fits.ImageHDU(np.asarray(d_Ninv_d), name="DND"),
             fits.BinTableHDU(self.get_mode_table(), name="MODES"),
         ]
@@ -261,10 +317,10 @@ class ALMSLike(BaseLikelihood):
                 list(zip(modes["label"], modes["spin"], modes["ell"], modes["m"])),
                 dtype=self._mode_dtype(),
             )
-            b1 = hdul["B1"].data.astype(np.float64)
-            if b1.shape[1] != self.params.nsims:
+            z1 = hdul["Z1"].data.astype(np.float64)
+            if z1.shape[1] != self.params.nsims:
                 raise ValueError(
-                    f"{self._alm_file} holds {b1.shape[1]} simulations; the config "
+                    f"{self._alm_file} holds {z1.shape[1]} simulations; the config "
                     f"has nsims={self.params.nsims}."
                 )
             # Files written before the operator existed have no such key.
@@ -275,14 +331,14 @@ class ALMSLike(BaseLikelihood):
                 [int(x) for x in head["LMINSIG"].split(",")],
                 head["LMAXSIG"],
             )
-            self._info_cache = (
-                hdul["M"].data.astype(np.float64),
-                b1,
-                hdul["B2"].data.astype(np.float64) if head["DOCROSS"] else b1,
+            self._root_cache = (
+                hdul["A"].data.astype(np.float64),
+                z1,
+                hdul["Z2"].data.astype(np.float64) if head["DOCROSS"] else z1,
                 hdul["DND"].data.astype(np.float64),
                 float(head["LOGDETN"]),
             )
-        return self._info_cache
+        return self._root_cache
 
     def _mode_dtype(self) -> list:
         width = max(len(lab) for lab in self._labels_and_spins()[0])
@@ -330,7 +386,7 @@ class ALMSLike(BaseLikelihood):
         ``labels`` (``"T"``, or ``"E"`` and ``"B"`` for a spin-2 field).
         """
         if getattr(self, "_alm_file", None) is not None:
-            self._info_data()
+            self._root_data()
             return self._file_mode_table
         bm = self.basis_manager
         fields = self.collection.fields
@@ -397,12 +453,7 @@ class ALMSLike(BaseLikelihood):
     def compute(self) -> None:
         # Validate and compress on every rank first: a rank with no grid points
         # would otherwise skip the check and wait in compute()'s collectives.
-        self._info_data()
-        if self._target is not None:
-            self._alm_data()  # marginals need â and N_h themselves
-            self._target_idx = self.select_modes(self._target)
-        if self._condition_on is not None:
-            self._given_idx = self._select_given(self._target_idx)
+        self._sector("full" if self._target is None else "target")
         super().compute()
 
     def run(self):
@@ -452,87 +503,113 @@ class ALMSLike(BaseLikelihood):
         """Harmonic noise covariance ``N_h = (V N⁻¹ Vᵀ)⁻¹``."""
         return self._alm_data()[2]
 
-    def _sqrt_lambda(self, Lambda: np.ndarray) -> csr_matrix:
-        """Sparse symmetric root of ``Λ``, which only couples rows sharing ``(ℓ, m)``."""
-        if getattr(self, "_mode_groups", None) is None:
-            table = self.get_mode_table()
+    def _sector(self, name: str) -> tuple:
+        """``(modes, data)`` of the ``full``, ``target``, ``given`` or ``joint`` set.
+
+        ``joint`` is ``given`` followed by ``target``.
+        """
+        cache = self._sector_cache
+        if name not in cache:
+            if self._target is not None and self._target_idx is None:
+                self._target_idx = self.select_modes(self._target)
+                if self._condition_on is not None:
+                    self._given_idx = self._select_given(self._target_idx)
+            if name == "full":
+                cache[name] = (np.arange(len(self.get_mode_table())), self._info_data())
+            else:
+                t, g = self._target_idx, self._given_idx
+                modes = {"target": t, "given": g}.get(name)
+                if modes is None:
+                    modes = np.concatenate([g, t])
+                cache[name] = (modes, self._marginal_data(modes))
+        return cache[name]
+
+    def _sqrt_lambda(self, Lambda: np.ndarray, modes: np.ndarray) -> csr_matrix:
+        """Sparse root of ``Λ`` on ``modes``: it only couples equal ``(ℓ, m)``."""
+        key = modes.tobytes()
+        if key not in self._mode_groups:
+            table = self.get_mode_table()[modes]
             _, lm = np.unique(table[["ell", "m"]], return_inverse=True)
             _, comp = np.unique(table["label"], return_inverse=True)
             groups = np.full((lm.max() + 1, comp.max() + 1), -1)
             groups[lm, comp] = np.arange(len(table))
             i, j = np.broadcast_arrays(groups[:, :, None], groups[:, None, :])
-            self._mode_groups = (i, j, (i >= 0) & (j >= 0))
-        i, j, kept = self._mode_groups
-        w, U = np.linalg.eigh(np.where(kept, Lambda[i, j], 0.0))
+            self._mode_groups[key] = (i, j, (i >= 0) & (j >= 0))
+        i, j, kept = self._mode_groups[key]
+        w, U = np.linalg.eigh(np.where(kept, Lambda[modes[i], modes[j]], 0.0))
         if w.min() < -1e-12 * w.max():
             # Same wording as a failed Cholesky: compute() marks the point invalid.
             raise np.linalg.LinAlgError("dpotrf failed: Λ is not positive definite")
         root = (U * np.sqrt(w.clip(0.0))[:, None, :]) @ U.transpose(0, 2, 1)
-        return csr_matrix((root[kept], (i[kept], j[kept])), shape=Lambda.shape)
+        return csr_matrix((root[kept], (i[kept], j[kept])), shape=(len(modes),) * 2)
 
     def _compute_likelihood_point(self, param_point: tuple) -> tuple:
         """``χ²`` and ``ln L``: on the pixel scale, or of the ``target`` modes."""
         C_ell = self._point_c_ell(param_point)
         if getattr(self, "_alm_file", None) is not None:
-            self._info_data()  # the file's layout defines the Λ builder
+            self._root_data()  # the file's layout defines the Λ builder
             Lambda = self._lambda_builder()._build_lambda_matrix(C_ell)
         else:
             Lambda = self.basis_manager._build_lambda_matrix(C_ell)
-        if self._target is None:
-            return self._full_point(Lambda)
-        alm1, alm2, N_h, _, _ = self._alm_data()
-        if getattr(self, "_target_idx", None) is None:
-            self._target_idx = self.select_modes(self._target)
-        t = self._target_idx
         if self._condition_on is not None:
-            return self._conditional_point(Lambda, N_h, alm1, alm2, t)
-        # shortcut: builds the full Λ to slice it, fine until n_modes² hurts.
-        C_chol = cholesky_factor(
-            np.asfortranarray(Lambda[np.ix_(t, t)] + N_h[np.ix_(t, t)]),
-            overwrite_a=True,
-        )
-        logdet = 2.0 * float(np.sum(np.log(np.diag(C_chol[0]))))
-        chi_squared = np.einsum("in,in->n", alm1[t], cholesky_solve(C_chol, alm2[t]))
-        return chi_squared, -0.5 * (chi_squared + logdet)
+            chi2, logdet = self._conditional_point(Lambda)
+        else:
+            name = "full" if self._target is None else "target"
+            chi2, logdet = self._sector_point(Lambda, *self._sector(name))
+        return chi2, -0.5 * (chi2 + logdet)
 
-    def _full_point(self, Lambda) -> tuple:
-        """``χ²`` and ``ln L`` from ``M`` and ``b``: no ``M⁻¹``, no ``Λ⁻¹``."""
-        M, b1, b2, d_Ninv_d, log_det_N = self._info_data()
-        R = self._sqrt_lambda(Lambda)
+    def _sector_point(self, Lambda, modes, data) -> tuple:
+        """``χ²`` and log determinant from ``M`` and ``b``: no ``M⁻¹``, no ``Λ⁻¹``."""
+        M, b1, b2, chi2_offset, logdet_offset = data
+        R = self._sqrt_lambda(Lambda, modes)
         K = np.asfortranarray(R @ (R @ M).T)
         K[np.diag_indices_from(K)] += 1.0
         K_chol = cholesky_factor(K, overwrite_a=True)
-        y1 = R @ b1
-        y2 = R @ b2 if b2 is not b1 else y1
-        chi_squared = d_Ninv_d - np.einsum("in,in->n", y1, cholesky_solve(K_chol, y2))
-        logdet = log_det_N + 2.0 * float(np.sum(np.log(np.diag(K_chol[0]))))
-        return chi_squared, -0.5 * (chi_squared + logdet)
+        y1, y2 = R @ b1, R @ b2
+        chi2 = chi2_offset - np.einsum("in,in->n", y1, cholesky_solve(K_chol, y2))
+        return chi2, logdet_offset + 2.0 * float(np.sum(np.log(np.diag(K_chol[0]))))
 
-    def _conditional_point(self, Lambda, N_h, alm1, alm2, t) -> tuple:
-        """``χ²`` and ``ln L`` of ``â_t | â_g`` through the Schur complement.
+    def _conditional_point(self, Lambda) -> tuple:
+        """``χ²`` and log determinant of ``target`` given ``condition_on``.
 
-        Everything but ``Λ_tt`` depends on ``Λ_gg`` and ``Λ_tg`` only, so it
-        is cached and reused while the grid leaves those blocks unchanged.
+        The joint minus the marginal of ``condition_on``. When ``Λ`` does not
+        couple the two sets, everything but ``Λ_tt`` depends on ``Λ_gg`` only: it
+        is folded into ``target``'s data once and reused while the grid leaves
+        ``Λ_gg`` unchanged.
         """
-        if getattr(self, "_given_idx", None) is None:
-            self._given_idx = self._select_given(t)
-        g = self._given_idx
-        L_gg, L_tg = Lambda[np.ix_(g, g)], Lambda[np.ix_(t, g)]
-        cache = getattr(self, "_cond_cache", None)
-        if (
-            cache is None
-            or not np.array_equal(L_gg, cache[0])
-            or not np.array_equal(L_tg, cache[1])
-        ):
-            C_gg = cholesky_factor(L_gg + N_h[np.ix_(g, g)])
-            C_tg = L_tg + N_h[np.ix_(t, g)]
-            K = cholesky_solve(C_gg, C_tg.T).T  # C_tg C_gg⁻¹
-            R = N_h[np.ix_(t, t)] - K @ C_tg.T  # Σ − Λ_tt
-            r1 = alm1[t] - K @ alm1[g]
-            r2 = alm2[t] - K @ alm2[g] if alm2 is not alm1 else r1
-            cache = self._cond_cache = (L_gg, L_tg, R, r1, r2)
-        _, _, R, r1, r2 = cache
-        S_chol = cholesky_factor(np.asfortranarray(Lambda[np.ix_(t, t)] + R))
-        logdet = 2.0 * float(np.sum(np.log(np.diag(S_chol[0]))))
-        chi_squared = np.einsum("in,in->n", r1, cholesky_solve(S_chol, r2))
-        return chi_squared, -0.5 * (chi_squared + logdet)
+        joint, joint_data = self._sector("joint")
+        given, given_data = self._sector("given")
+        t = self._target_idx
+        L_gg = Lambda[np.ix_(given, given)]
+        coupled = bool(Lambda[np.ix_(t, given)].any())
+        cache = self._cond_cache
+        if cache is None or not np.array_equal(L_gg, cache[0]):
+            cache = self._cond_cache = (
+                L_gg,
+                self._sector_point(Lambda, given, given_data),
+                None if coupled else self._fold_given(Lambda, given, joint_data),
+            )
+        _, (chi2_g, logdet_g), folded = cache
+        if coupled or folded is None:
+            chi2, logdet = self._sector_point(Lambda, joint, joint_data)
+        else:
+            chi2, logdet = self._sector_point(Lambda, t, folded)
+        return chi2 - chi2_g, logdet - logdet_g
+
+    def _fold_given(self, Lambda, given, joint_data) -> tuple:
+        """The joint data as data on ``target`` alone, at fixed ``Λ_gg``."""
+        M, b1, b2, chi2, logdet = joint_data
+        q = len(given)
+        R = self._sqrt_lambda(Lambda, given)
+        K_chol = cholesky_factor(np.eye(q) + R @ (R @ M[:q, :q]).T)
+        RM = R @ M[:q, q:]
+        y1, y2 = R @ b1[:q], R @ b2[:q]
+        x2 = cholesky_solve(K_chol, y2)
+        X = cholesky_solve(K_chol, RM)
+        return (
+            M[q:, q:] - RM.T @ X,
+            b1[q:] - X.T @ y1,
+            b2[q:] - X.T @ y2,
+            chi2 - np.einsum("in,in->n", y1, x2),
+            logdet + 2.0 * float(np.sum(np.log(np.diag(K_chol[0])))),
+        )

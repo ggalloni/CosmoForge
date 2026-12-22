@@ -52,8 +52,9 @@ Unreleased
   that read outside the mask. Refused with ``compress=True``, ``epsilon`` and
   ``mode_fraction``.
 
-* ``ALMSLike.save_data(path)`` writes the compressed data (``M = V N⁻¹ Vᵀ``,
-  ``b = V N⁻¹ d``, ``dᵀN⁻¹d``, ``ln|N|`` and the mode table) to a FITS file,
+* ``ALMSLike.save_data(path)`` writes the compressed data (a triangular root
+  of ``V N⁻¹ Vᵀ`` and the matching data vector, ``dᵀN⁻¹d``, ``ln|N|`` and the mode
+  table) to a FITS file,
   and ``ALMSLike(params, alm_data=path)`` reads them back: no maps, mask,
   noise covariance or basis are built, only the config's fields, spectra,
   beam and parameter grid. Full, marginal and conditional likelihoods match
@@ -75,11 +76,10 @@ Unreleased
 * ``ALMSLike(target=..., condition_on=...)``: the conditional likelihood of
   the ``target`` modes given the observed ``condition_on`` modes, through the
   Schur complement (ADR-0021 update). Modes in neither set are integrated out,
-  and ``ln L_marginal(g) + ln L_conditional(t | g)`` equals the joint. Every
-  term that depends only on the conditioning sector is cached and reused while
-  the grid leaves ``Λ_gg`` and ``Λ_tg`` unchanged, so with fixed E-sector
-  spectra each point costs one ``n_t`` factorisation. Nonzero EB/TB stays
-  exact; the cache then just misses.
+  and ``ln L_marginal(g) + ln L_conditional(t | g)`` equals the joint. While
+  the grid leaves the conditioning sector's spectra unchanged and uncoupled from
+  ``target``, each point costs one ``n_t`` factorisation. Nonzero EB/TB stays
+  exact and factors the joint at each point.
 
 * ``ALMSLike(target=...)``: the marginal likelihood of a subset of harmonic
   modes, every other mode integrated out (ADR-0021 update). ``target`` is a
@@ -96,9 +96,11 @@ Unreleased
   mask. Its ``χ²`` and ``ln L`` equal ``PICSLike``'s on
   ``basis="harmonic"``. It takes the same arguments as ``PICSLike``, defaults
   to ``basis="harmonic"`` and refuses any other method. ``get_alm()`` and
-  ``get_N_h()`` return ``â = N_h b`` and ``N_h = M⁻¹``; they and ``target=`` raise
-  ``ValueError`` when the basis keeps more modes than active pixels, or when a
-  mask or ``pixel_filter`` makes ``M`` singular to working precision. Files
+  ``get_N_h()`` return ``â = N_h b`` and ``N_h = M⁻¹``; they raise
+  ``ValueError`` when ``M`` is singular to working precision, which depends on mask
+  and ``lmax`` together. ``target=`` and ``condition_on=`` do not use ``N_h`` and
+  raise only when some modes have no data, for example with more modes than active
+  pixels. Files
   written by a development version before this form must be written again.
 
 * ``picslike.BaseLikelihood``: the data-space-independent part of

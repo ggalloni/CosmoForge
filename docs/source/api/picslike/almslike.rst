@@ -15,10 +15,13 @@ The same data give the generalised-least-squares estimate
 
    \hat a = N_h b, \qquad N_h = M^{-1},
 
-whose covariance is :math:`\Lambda(\theta) + N_h`. It exists only when ``M`` is
-well conditioned: no more modes than active pixels, and no mode removed by the
-mask or a ``pixel_filter``. Otherwise ``get_alm()``, ``get_N_h()`` and
-``target=`` raise ``ValueError`` (ADR-0021).
+whose covariance is :math:`\Lambda(\theta) + N_h`. It can be computed only when
+``M`` is well conditioned. That depends on the mask and ``lmax`` together: the
+higher ``lmax``, the more modes fit almost entirely behind the mask. Otherwise
+``get_alm()`` and ``get_N_h()`` raise ``ValueError``; lower ``lmax`` to get them.
+The likelihoods below do not use ``N_h`` and work far beyond that point; they
+raise when some modes have no data at all, for example with more modes than
+active pixels (ADR-0021).
 
 .. code-block:: python
 
@@ -58,15 +61,16 @@ save the result; later runs read it back and rebuild only ``Λ(θ)``:
 
    like = ALMSLike(params="config.yaml")
    like.run()
-   like.save_data("alm.fits")  # M, b, offsets, mode table
+   like.save_data("alm.fits")  # compressed data and mode table
 
    again = ALMSLike(params="config.yaml", alm_data="alm.fits", target="B")
    again.run()  # no maps, mask, noise covariance or basis
 
-The file is FITS: HDUs ``M``, ``B1`` (and ``B2``), ``DND`` (``dᵀN⁻¹d``) and
+The file is FITS: HDUs ``A`` (triangular,
+``AᵀA = M``), ``Z1`` (and ``Z2``; ``AᵀZ1 = b``), ``DND`` (``dᵀN⁻¹d``) and
 ``MODES``, with the config identity and the alm convention in the primary
 header, so it can be read outside CosmoForge (open it with ``memmap=True`` to
-read only part of ``M``). The config must declare the
+read only part of ``A``). The config must declare the
 same labels, spins, ``nside`` and ``do_cross``; spectra, beam and the parameter
 grid come from the config, so they must use the beam (and pixel window) the
 data were made with. Multipoles outside the basis range stay folded into

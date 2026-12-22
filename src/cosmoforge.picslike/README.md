@@ -320,11 +320,11 @@ class PICSLike(BaseLikelihood):  # run, compute, getters, save_results live on t
 ### ALMSLike Class
 
 ALMSLike (Alm-based Lossless Masked-Sky Likelihood) takes the same arguments and
-workflow as `PICSLike`, evaluated on harmonic coefficients: the maps are compressed once to `b = V N⁻¹ d` and `M = V N⁻¹ Vᵀ`, and each grid
-point costs one `n_modes` factorisation. Its `χ²` and `ln L` equal
-`PICSLike(basis="harmonic")`'s for any mask. The alm estimate `â = M⁻¹ b`, its noise
-covariance `N_h = M⁻¹` and `target=` need `M` well conditioned (no more modes than
-active pixels) and raise otherwise; see ADR-0021.
+workflow as `PICSLike`, evaluated on harmonic coefficients: the maps are compressed once to a triangular root of `M = V N⁻¹ Vᵀ` and the
+matching data vector, and each grid point costs one `n_modes` factorisation. Its `χ²` and `ln L` equal
+`PICSLike(basis="harmonic")`'s for any mask. The alm estimate `â` and its noise
+covariance `N_h = M⁻¹` need `M` well conditioned, which depends on mask and `lmax`
+together, and raise otherwise. `target=` works far beyond that point; see ADR-0021.
 
 ```python
 from picslike import ALMSLike
