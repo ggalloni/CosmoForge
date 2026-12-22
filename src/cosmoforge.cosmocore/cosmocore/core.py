@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 import warnings
 from abc import ABC, abstractmethod
+from types import MappingProxyType
 
 import healpy as hp
 import numpy as np
@@ -760,10 +761,14 @@ class Core(ABC):
         # inputclfile path when this is None.
         self.collection.set_cls(cls_data=self._injected_cls_data, lmax=lmax)
         # Before setup_beams smooths the stored spectra in place.
-        self.fiducial_cls = {
+        # Read-only: an edit in place would change it behind the covariance.
+        fiducial = {
             label: values.copy()
             for label, values in self.collection.spectra_manager._cls_dict.items()
         }
+        for values in fiducial.values():
+            values.flags.writeable = False
+        self.fiducial_cls = MappingProxyType(fiducial)
 
     def setup_beams(self, lmax: int | None = None):
         """

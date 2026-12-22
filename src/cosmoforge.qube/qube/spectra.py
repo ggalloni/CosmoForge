@@ -1383,7 +1383,8 @@ class Spectra(Core, MPISharedMemoryMixin):
 
         Updates the Fisher through :meth:`Fisher.set_fiducial`, which documents
         ``cls``, then recomputes the bandpowers if :meth:`run` was called.
-        Collective: call it on every MPI rank.
+        Collective: call it on every MPI rank. A ``Spectra`` that shares this
+        ``Fisher`` keeps its estimates, made with the old fiducial.
         """
         self.fisher_instance.set_fiducial(cls)
         self._reuse_fisher_components()
@@ -1420,6 +1421,12 @@ class Spectra(Core, MPISharedMemoryMixin):
             )
         if self.rank != 0:
             return None
+        if self.fiducial_cls is not self.fisher_instance.fiducial_cls:
+            raise RuntimeError(
+                "The fiducial of the shared Fisher was changed from outside this "
+                "Spectra. Call set_fiducial() here first, or give each Spectra its "
+                "own Fisher."
+            )
         y = self.qml_results
         if not self.params.do_cross and getattr(self.params, "remove_nb", False):
             y = y + self.qml_noise_bias
@@ -1450,7 +1457,10 @@ class Spectra(Core, MPISharedMemoryMixin):
         ----------
         update : callable, optional
             Called on rank 0 with this ``Spectra``; returns the next fiducial as
-            :meth:`Fisher.set_fiducial` takes it.
+            :meth:`Fisher.set_fiducial` takes it. ``fiducial_cls`` is read-only:
+            build a new dict. The other ranks wait meanwhile, so under MPI it must
+            not call a collective method. The bandpower window is one: take
+            :meth:`Fisher.get_bandpower_window_function` before the iteration.
         n_functions : int
             Smooth functions per spectrum in the default update. More follow the
             shape better, but let F follow the fluctuations of the data.
@@ -1469,7 +1479,8 @@ class Spectra(Core, MPISharedMemoryMixin):
         Notes
         -----
         The fiducial follows the mean of the ``nsims`` maps. To treat each map
-        on its own, run one ``Spectra`` per map.
+        on its own, run one ``Fisher`` and ``Spectra`` per map: the iteration
+        changes the ``Fisher`` it was given.
 
         To fit a theory to the result, take the inverse covariance from
         :meth:`Fisher.get_fisher_matrix_at` at that theory. F at the iterated
@@ -1481,15 +1492,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         rule = SmoothScaling(n_functions) if update is None else update
         step = np.inf
         for i in range(max_iter):
-            cls, error = None, None
-            if self.rank == 0:
-                try:
-                    cls = rule(self)
-                except Exception as exc:  # re-raised on every rank below
-                    error = exc
-            error = self.comm.bcast(error, root=0)
-            if error is not None:
-                raise error
+            cls = self._on_root(lambda: rule(self))
             before = getattr(self, "fiducial_cls", None)  # rank 0 only at first
             self.set_fiducial(cls)
             if self.rank == 0:

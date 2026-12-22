@@ -26,14 +26,16 @@ Without a model
 The starting spectra are multiplied by a few smooth functions of ℓ, whose
 coefficients follow the gradient of the likelihood. Nothing is assumed about the
 fields: any spins, cross-spectra and binning work, and the fiducial stays a valid
-covariance. Any positive start works, for example a flat spectrum. A zero
+covariance. Any positive start works, for example a flat spectrum; if it is far below
+the data, the first update rescales it. A zero
 auto-spectrum is refused, because no factor can lift it; a cross-spectrum that is
 zero at every ℓ stays zero.
 
 Two things to know:
 
 * the fiducial follows the **mean** of the ``nsims`` maps. To treat each map on its
-  own, run one ``Spectra`` per map;
+  own, run one ``Fisher`` and ``Spectra`` per map, because the iteration changes the
+  ``Fisher`` it was given;
 * only ``lmin <= ℓ <= lmax`` moves. The signal outside stays at the first fiducial.
 
 Fitting a theory afterwards
@@ -76,8 +78,11 @@ model fitted to the current bandpowers (``fit_model`` is yours):
    spectra.iterate_fiducial(refit)
 
 or, as in ECLIPSE (`Bilbao-Ahedo et al. 2021 <https://arxiv.org/abs/2104.08528>`_), the
-estimated spectra after a smoothing. The rule must return a valid covariance: the raw
-bandpowers are not one, because some are negative.
+estimated spectra after a smoothing. The rule must return a valid covariance, or
+``ValueError`` is raised: the raw bandpowers are often not one, because some are negative.
+``fiducial_cls`` is read-only, so build a new dict. Under MPI the rule runs on rank 0 while
+the others wait, so it must not call a collective method: if the fit needs the bandpower
+window, take ``fisher.get_bandpower_window_function()`` before the iteration.
 
 For full control, write the loop yourself around ``spectra.set_fiducial(cls)``, which
 equals a fresh run with those spectra. ``spectra.get_score()`` gives the gradient of the

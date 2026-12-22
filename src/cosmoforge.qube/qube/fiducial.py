@@ -26,10 +26,10 @@ class SlotLayout:
         offsets = _slot_offsets(tuple(params.spins))
         self.n_slots = len(params.labels)
         self.label_slots = {
-            a + b: (i, j)
+            (a + b).upper(): (i, j)
             for i, a in enumerate(params.labels)
             for j, b in enumerate(params.labels)
-            if a + b in fisher.fiducial_cls  # BE is not always there
+            if (a + b).upper() in fisher.fiducial_cls  # BE is not always there
         }
         self.ells = np.arange(params.lmin, params.lmax + 1)
         self.bins = fisher.bins
@@ -52,6 +52,35 @@ class SlotLayout:
                 if folded not in listed:
                     entry.append(folded)
             self.entries.append(entry)
+
+    def same_spectrum(self, given) -> list[tuple[str, list[str]]]:
+        """``(label, labels it also sets)`` for each label in ``given``.
+
+        TE also sets ET; where E_i B_j and B_i E_j are folded, one sets the other.
+        """
+        out, done = [], set(given)
+        folded = [entry for entry in self.entries if len(entry) > 1]
+        for groups in ([[slot] for slot in self.label_slots.values()], folded):
+            for group in groups:
+                names = [
+                    label
+                    for label, (a, b) in self.label_slots.items()
+                    if (a, b) in group or (b, a) in group
+                ]
+                known = [label for label in names if label in done]
+                if known and len(known) < len(names):
+                    out.append((known[0], [n for n in names if n not in done]))
+                    done.update(names)
+        return out
+
+    def check_covariance(self, M: np.ndarray) -> None:
+        """Raise unless the slot matrices are positive semi-definite."""
+        bad = self.ells[_min_correlation_eigenvalue(M) < -1e-8]
+        if len(bad):
+            raise ValueError(
+                "The fiducial spectra are not a valid covariance (a negative "
+                f"auto-spectrum, or |C_XY| > sqrt(C_XX C_YY)) at ell = {list(bad)[:5]}."
+            )
 
     def matrices(self, cls: dict) -> np.ndarray:
         """``(n_ell, n_slots, n_slots)`` over the inference window."""
@@ -97,6 +126,13 @@ def _sqrtm(M: np.ndarray, power: float = 0.5) -> np.ndarray:
     return (U * np.maximum(e, 0.0)[..., None, :] ** power) @ np.swapaxes(U, -1, -2)
 
 
+def _min_correlation_eigenvalue(M: np.ndarray) -> np.ndarray:
+    """Smallest eigenvalue at each ell, with the diagonal scaled to +-1."""
+    d = np.sqrt(np.abs(np.einsum("laa->la", M)))
+    d[d == 0] = 1.0
+    return np.linalg.eigvalsh(M / (d[:, :, None] * d[:, None, :])).min(axis=1)
+
+
 def _blocks(M: np.ndarray) -> list[list[int]]:
     """Groups of slots linked by a non-zero cross-spectrum."""
     d = np.sqrt(np.einsum("laa->la", M))
@@ -118,6 +154,9 @@ class SmoothScaling:
     The result is a valid covariance for any set of fields, whatever the sign of
     the cross-spectra. A cross-spectrum that is zero at every multipole, and does
     not link two slots through a third, stays zero.
+
+    A start far below the data is first rescaled by the amplitude the data give
+    it: the prior would hold it there. From far above, the steps do the work.
     """
 
     def __init__(self, n_functions: int = 4):
@@ -132,7 +171,16 @@ class SmoothScaling:
         M = layout.matrices(cls)
         self._check(M, layout, cls)
 
-        x = np.log(np.maximum(layout.ells, 1))
+        F = spectra.fisher_instance.get_fisher_matrix()
+        score = spectra.get_score().mean(axis=0)
+        if isinstance(self._total, float):  # first call
+            scale = self._start_amplitude(layout, M, F, score)
+            if (scale != 1).any():
+                return self._pack(M * scale[:, None] * scale, layout, cls)
+
+        # Constant beyond the bins, where no data constrain the functions.
+        low, high = min(layout.bins.lmins), max(layout.bins.lmaxs)
+        x = np.log(np.maximum(np.clip(layout.ells, low, high), 1))
         x = 2 * (x - x[0]) / max(x[-1] - x[0], 1e-12) - 1
         phi = np.polynomial.legendre.legvander(x, self.n_functions - 1)
 
@@ -154,8 +202,6 @@ class SmoothScaling:
             axis=1,
         )
 
-        F = spectra.fisher_instance.get_fisher_matrix()
-        score = spectra.get_score().mean(axis=0)
         step = np.linalg.solve(
             J.T @ F @ J + np.eye(J.shape[1]) / PRIOR_WIDTH**2,
             J.T @ score - self._total / PRIOR_WIDTH**2,
@@ -164,11 +210,35 @@ class SmoothScaling:
             "lk,gk,gab->lab", phi, step.reshape(-1, self.n_functions), generators
         )
         shrink = max(1.0, np.abs(np.linalg.eigvalsh(D)).max() / MAX_LOG_STEP)
+        # Folding E_i B_j with B_i E_j can leave the covariances: go less far.
+        for _ in range(30):
+            e, U = np.linalg.eigh(D / shrink)
+            new = R @ ((U * np.exp(e)[:, None, :]) @ np.swapaxes(U, -1, -2)) @ R
+            new = layout.to_matrices(layout.spectra(new))
+            if (_min_correlation_eigenvalue(new) > -1e-9).all():  # 0: one sky, two maps
+                break
+            shrink *= 2
         self._total = self._total + step / shrink
+        return self._pack(new, layout, cls)
 
-        e, U = np.linalg.eigh(D / shrink)
-        new = R @ ((U * np.exp(e)[:, None, :]) @ np.swapaxes(U, -1, -2)) @ R
-        new = layout.to_matrices(layout.spectra(new))
+    @staticmethod
+    def _start_amplitude(layout, M, F, score) -> np.ndarray:
+        """Square root of the factor each slot's start needs, 1 if near or unclear."""
+        nbins = layout.bins.nbins
+        scale = np.ones(layout.n_slots)
+        for s, ((a, b), *_) in enumerate(layout.entries):
+            if a != b:
+                continue
+            rows = slice(s * nbins, (s + 1) * nbins)
+            t = layout.bandpowers(M[:, a, a])
+            weight = t @ F[rows, rows] @ t
+            amplitude = 1 + (t @ score[rows]) / weight
+            if amplitude * np.sqrt(weight) > 3 and abs(np.log(amplitude)) > MAX_LOG_STEP:
+                scale[a] = np.sqrt(amplitude)
+        return scale
+
+    @staticmethod
+    def _pack(new, layout, cls) -> dict[str, np.ndarray]:
         out = {label: values.copy() for label, values in cls.items()}
         for label, (a, b) in layout.label_slots.items():
             out[label][layout.ells] = new[:, a, b]
@@ -184,13 +254,7 @@ class SmoothScaling:
                     "and a rescaling cannot lift it. Start from any positive "
                     "spectrum, for example a flat one."
                 )
-        d = np.sqrt(np.einsum("laa->la", M))
-        low = np.linalg.eigvalsh(M / (d[:, :, None] * d[:, None, :])).min(axis=1)
-        if (low < -1e-8).any():
-            raise ValueError(
-                "The fiducial spectra are not a valid covariance (some |C_XY| > "
-                f"sqrt(C_XX C_YY)) at ell = {list(layout.ells[low < -1e-8])[:5]}."
-            )
+        layout.check_covariance(M)
 
 
 def fisher_at(fisher, cls: dict) -> np.ndarray:

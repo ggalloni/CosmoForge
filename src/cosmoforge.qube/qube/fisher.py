@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import time
 from contextlib import nullcontext
-from itertools import combinations
 
 import numpy as np
 
@@ -54,7 +53,7 @@ from cosmocore import (
     write_out_matrix,
 )
 from cosmocore._mpi import MPI
-from qube.fiducial import fisher_at
+from qube.fiducial import SlotLayout, fisher_at
 
 _WEIGHT_ZERO_THRESHOLD = 1e-30  # Skip derivative terms with negligible weight
 
@@ -851,22 +850,17 @@ class Fisher(Core, MPISharedMemoryMixin):
             in the units of :attr:`fiducial_cls`. Labels left out keep their
             current spectrum; ``"TE"`` alone also sets ``"ET"``. Only
             ``lmin <= ℓ <= lmax`` is read: the multipoles outside stay at the
-            spectra of the first run, on every path.
+            spectra of the first run, on every path. At each ℓ the spectra must
+            form a valid covariance: no negative auto-spectrum, no
+            ``|C_XY| > sqrt(C_XX C_YY)``.
 
         Notes
         -----
         Collective: call it on every MPI rank; rank 0's ``cls`` is used.
         """
         self._require_run()
-        error, new = None, None
-        if self.rank == 0:
-            try:
-                new = self._merge_fiducial(cls)
-            except (KeyError, ValueError) as exc:
-                error = exc
-        error, new = self.comm.bcast((error, new), root=0)
-        if error is not None:
-            raise error
+        # Everything that can be wrong with cls is found before anything changes.
+        new = self._on_root(lambda: self._merge_fiducial(cls, must_be_valid=True))
 
         self._injected_cls_data = new
         self.setup_cls(lmax=self.lmax_signal)
@@ -877,9 +871,10 @@ class Fisher(Core, MPISharedMemoryMixin):
 
         bm = getattr(self, "basis_manager", None)
         if bm is not None:
-            # A worker's basis arrived with its own copy of the fields.
+            # The basis may hold its own copy of the fields: a worker's, or the
+            # full-sky source of a wide signal_operator.
             if getattr(bm, "_fields", None) is not None:
-                bm._fields = self.collection
+                bm._fields.spectra_manager = self.collection.spectra_manager
         else:
             shared = (self.noise_cov1, getattr(self, "noise_cov2", None))
             signal = self.signal_matrix
@@ -889,7 +884,7 @@ class Fisher(Core, MPISharedMemoryMixin):
                 if self.params.do_cross:
                     self.noise_cov2 = self.reduced_noise_cov2
                 self.signal_matrix = None
-                self.prepare_covariance_matrices()
+            self._on_root(self.prepare_covariance_matrices)
             if self.size > 1:
                 self._refill_shared(signal, self.signal_matrix)
                 self._refill_shared(shared[0], self.noise_cov1)
@@ -899,7 +894,7 @@ class Fisher(Core, MPISharedMemoryMixin):
                     self.noise_cov2 = shared[1]
         self.compute()
 
-    def _merge_fiducial(self, cls: dict) -> dict:
+    def _merge_fiducial(self, cls: dict, must_be_valid: bool = False) -> dict:
         """Current fiducial with the inference window of ``cls`` written in."""
         unknown = set(cls) - set(self.fiducial_cls)
         if unknown:
@@ -919,11 +914,12 @@ class Fisher(Core, MPISharedMemoryMixin):
             if not np.isfinite(values[window]).all():
                 raise ValueError(f"{label} has non-finite values")
             new[label][window] = values[window]
-        # TE and ET are one spectrum: a caller may give either.
-        for a, b in combinations(self.params.labels, 2):
-            for given, other in ((a + b, b + a), (b + a, a + b)):
-                if given in cls and other not in cls and other in new:
-                    new[other][window] = new[given][window]
+        layout = SlotLayout(self)
+        for given, others in layout.same_spectrum(cls):
+            for other in others:
+                new[other][window] = new[given][window]
+        if must_be_valid:
+            layout.check_covariance(layout.matrices(new))
         return new
 
     def get_fisher_matrix_at(self, cls: dict[str, np.ndarray]) -> np.ndarray | None:

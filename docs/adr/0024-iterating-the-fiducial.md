@@ -53,6 +53,7 @@ with 4 Legendre polynomials and symmetric `A_k`, and takes Newton (Fisher
 scoring) steps in `A_k` on the score. A single spectrum is multiplied by
 `exp(Σ a_k P_k)`. A Gaussian prior of width 2 on each coefficient keeps
 directions without information at the start; a step changes `ln C` by at most 1.5.
+A start far below the data is first rescaled by the amplitude the data give it. Beyond the binned multipoles the factor is constant.
 
 - It needs no model and holds for any spins, cross-spectra and binning.
 - The result is always a valid covariance.
@@ -75,7 +76,10 @@ leaves 0.2% in EE and BB, and no bias within 2.4% in the 7-multipole one.
 ## Consequences
 
 - The default run does not change: iterating is an explicit call.
-- The fiducial follows the mean of the `nsims` maps. One map, one `Spectra`.
+- The fiducial follows the mean of the `nsims` maps. One map, one `Fisher` and
+  `Spectra`: `get_score` refuses when another `Spectra` moved a shared `Fisher`.
+- `set_fiducial` refuses spectra that are not a covariance, before changing
+  anything. The harmonic path would otherwise return meaningless errors.
 - Signal outside `[lmin, lmax]` stays at the first fiducial on every path; the
   harmonic basis folds it into the noise.
 - A zero auto-spectrum cannot be lifted by a rescaling. It is refused with a

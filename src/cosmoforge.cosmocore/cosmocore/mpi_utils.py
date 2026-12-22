@@ -82,6 +82,22 @@ class MPISharedMemoryMixin:
         comm_node.Barrier()
         return shared
 
+    def _on_root(self, func):
+        """Run ``func()`` on rank 0 and return its result on every rank.
+
+        An exception is raised on every rank, so no worker is left waiting.
+        """
+        result, error = None, None
+        if self.rank == 0:
+            try:
+                result = func()
+            except Exception as exc:
+                error = exc
+        result, error = self.comm.bcast((result, error), root=0)
+        if error is not None:
+            raise error
+        return result
+
     def _refill_shared(self, shared: np.ndarray, arr: np.ndarray | None) -> None:
         """Overwrite an array from :meth:`_shared_array` with rank 0's ``arr``.
 

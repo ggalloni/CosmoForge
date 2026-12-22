@@ -55,7 +55,17 @@ def _theory(name, tilt=0.0, scale=1.0, cross=0.5):
     return out
 
 
-def _run(name, cls, path="harmonic", maps=None, delta_ell=1, mode="SYMMETRIC", **extra):
+def _run(
+    name,
+    cls,
+    path="harmonic",
+    maps=None,
+    delta_ell=1,
+    mode="SYMMETRIC",
+    bins=None,
+    signal_operator=None,
+    **extra,
+):
     """A completed Spectra on a 70% sky, white noise at a tenth of the TT signal."""
     fields = FIELDS[name]
     z = np.cos(hp.pix2ang(NSIDE, np.arange(12 * NSIDE**2))[0])
@@ -82,9 +92,10 @@ def _run(name, cls, path="harmonic", maps=None, delta_ell=1, mode="SYMMETRIC", *
         noise_cov1=noise,
         cls_data=cls,
         fiducial_cls=cls,
+        signal_operator=signal_operator,
         **second,
     )
-    fisher.set_binning(Bins.fromdeltal(2, LMAX, delta_ell))
+    fisher.set_binning(bins or Bins.fromdeltal(2, LMAX, delta_ell))
     fisher.run()
     second = {"maps2": maps[:, ::-1]} if params["do_cross"] else {}
     spectra = Spectra(params, fisher=fisher, maps1=maps, **second)
@@ -94,8 +105,11 @@ def _run(name, cls, path="harmonic", maps=None, delta_ell=1, mode="SYMMETRIC", *
 
 def _exact_maps(name, lmax_signal=LMAX_SIGNAL):
     """As many maps as pixels, with sample covariance S(_theory) + N exactly."""
-    source = "TQU" if name == "QU_T" else name
-    run = _run(source, _theory(source), path="pixel", lmax_signal=lmax_signal)
+    source = {"QU_T": "TQU", "T1=T2": "TT"}.get(name, name)
+    cls = _theory(source)
+    if name == "T1=T2":
+        cls = dict.fromkeys(cls, cls["T1T1"])
+    run = _run(source, cls, path="pixel", lmax_signal=lmax_signal)
     S = run.fisher_instance._signal_matrix(lmax_signal)
     if name == "QU_T":  # the pixel kernels leave TE out when spin 2 comes first
         S = np.roll(S, -(len(S) // 3), axis=(0, 1))
@@ -173,6 +187,41 @@ def test_set_fiducial_rejects_bad_input():
         live.set_fiducial({"TT": np.ones(LMAX)})
     with pytest.raises(ValueError, match="non-finite"):
         live.set_fiducial({"TT": np.full(20, np.nan)})
+    # Refused before anything changes, on the harmonic path too.
+    fiducial, F = live.fiducial_cls, live.fisher_instance.fisher.copy()
+    with pytest.raises(ValueError, match="not a valid covariance"):
+        live.set_fiducial({"TT": -_theory("T")["TT"]})
+    assert live.fiducial_cls is live.fisher_instance.fiducial_cls is fiducial
+    np.testing.assert_array_equal(live.fisher_instance.fisher, F)
+
+
+def test_set_fiducial_with_a_wide_signal_operator():
+    """The pixel basis then builds the signal on full-sky pixels, not the active ones."""
+    n = 12 * NSIDE**2
+    z = np.cos(hp.pix2ang(NSIDE, np.arange(n))[0])
+    wide = np.eye(n)[np.abs(z) > 0.3] + 0.01
+    new = _theory("T", tilt=0.7, scale=2.0)
+    live = _run("T", _theory("T"), "pixel", signal_operator=wide)
+    live.set_fiducial(new)
+    fresh = _in_window("T", new, _theory("T"))
+    _assert_same(live, _run("T", fresh, "pixel", signal_operator=wide))
+
+
+def test_lower_case_labels():
+    FIELDS["t"] = {"spins": [0], "labels": ["t"], "physical_labels": ["T"]}
+    try:
+        fisher = _run("t", _theory("T")).fisher_instance
+    finally:
+        del FIELDS["t"]
+    F = fisher.get_fisher_matrix_at({"TT": 10 * _theory("T")["TT"]})
+    assert np.diag(F)[0] < 0.1 * fisher.fisher[0, 0]
+
+
+def test_folded_label_sets_its_partner():
+    run = _run("QUQU", _theory("QUQU"), lmax_signal=LMAX)
+    run.set_fiducial({"E1B2": 0.01 * _theory("T")["TT"]})
+    for label in ("B2E1", "B1E2", "E2B1"):
+        np.testing.assert_array_equal(run.fiducial_cls[label], run.fiducial_cls["E1B2"])
 
 
 # ------------------------------------------------------------------ the score
@@ -255,6 +304,14 @@ def test_two_polarization_maps_stay_a_valid_covariance(mode):
     assert np.abs(C[0, 3]).max() < 1e-12
 
 
+def test_fiducial_cls_is_read_only():
+    run = _run("T", _theory("T"))
+    with pytest.raises(ValueError, match="read-only"):
+        run.fiducial_cls["TT"] *= 2
+    with pytest.raises(TypeError):
+        run.fiducial_cls["TT"] = np.ones(20)
+
+
 def test_custom_update_and_max_iter_warning():
     run = _run("T", _theory("T"))
     calls = []
@@ -277,6 +334,60 @@ def test_default_update_rejects_unusable_starts():
     broken = _theory("TT", cross=1.1)
     with pytest.raises(ValueError, match="not a valid covariance"):
         _run("TT", broken).iterate_fiducial()
+
+
+@pytest.mark.parametrize("factor", [1e-6, 1e3])
+def test_start_with_a_far_amplitude(factor):
+    """A step on a tiny C_ell is tiny in sigma: it must not pass for converged."""
+    truth = _theory("T")
+    start = _in_window("T", {"TT": factor * truth["TT"]}, truth)
+    run = _run("T", start, maps=_exact_maps("T"))
+    run.iterate_fiducial(max_iter=20, tol=1e-3)
+    np.testing.assert_allclose(run.fiducial_cls["TT"][2:9], truth["TT"][2:9], rtol=0.2)
+
+
+def test_unbinned_multipoles_follow_the_last_bin():
+    run = _run("T", _theory("T", 0.7, 2.0), bins=Bins([2, 4], [3, 5]))
+    before = run.fiducial_cls["TT"]
+    run.iterate_fiducial(max_iter=20)
+    ratio = run.fiducial_cls["TT"][5 : LMAX + 1] / before[5 : LMAX + 1]
+    np.testing.assert_allclose(ratio, ratio[0])
+    assert abs(ratio[0] - 1) > 0.01
+
+
+def test_folded_spectra_stay_a_valid_covariance():
+    """Nearly the same sky in two maps, with EB: folding alone would break C_ell."""
+    cls = _theory("QUQU")
+    shape = cls["E1E1"] / AMPLITUDE["E"]
+    for label in cls:
+        (a, i), (b, j) = label[:2], label[2:]
+        level = np.sqrt(AMPLITUDE[a] * AMPLITUDE[b])
+        cls[label] = level * shape * (1 if a == b else 0.3) * (1 if i == j else 0.999)
+    run = _run("QUQU", cls, lmax_signal=LMAX)
+    run.iterate_fiducial(max_iter=15, tol=0.5)  # set_fiducial checks every step
+
+
+def test_two_maps_of_the_same_sky():
+    """Fully correlated maps: C_ell is singular and must still move."""
+    truth = _theory("TT")
+    one = truth["T1T1"]
+    start = _in_window("TT", {k: 2 * one for k in truth}, {k: one for k in truth})
+    run = _run("TT", start, maps=_exact_maps("T1=T2"))
+    run.iterate_fiducial(tol=1e-3)
+    for label in truth:
+        np.testing.assert_allclose(run.fiducial_cls[label][2:9], one[2:9], rtol=0.03)
+
+
+def test_shared_fisher_moved_by_another_spectra():
+    one = _run("T", _theory("T"))
+    two = Spectra(one.params, fisher=one.fisher_instance, maps1=one.maps1.copy())
+    two.run()
+    one.set_fiducial({"TT": 2 * one.fiducial_cls["TT"]})
+    with pytest.raises(RuntimeError, match="shared Fisher"):
+        two.get_score()
+    expected = one.get_score()
+    two.set_fiducial(one.fiducial_cls)
+    np.testing.assert_allclose(two.get_score(), expected)
 
 
 # ------------------------------------------------------------- F at a theory
