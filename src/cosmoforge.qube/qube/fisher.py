@@ -53,7 +53,7 @@ from cosmocore import (
     write_out_matrix,
 )
 from cosmocore._mpi import MPI
-from qube.fiducial import SlotLayout, fisher_at
+from qube.fiducial import SlotLayout
 
 _WEIGHT_ZERO_THRESHOLD = 1e-30  # Skip derivative terms with negligible weight
 
@@ -267,7 +267,8 @@ class Fisher(Core, MPISharedMemoryMixin):
         self.spectra_list: list | None = None
 
         # E[y] under the fiducial, signal (all of lmin_signal..lmax_signal) and
-        # noise: the term the likelihood score subtracts. Set by compute().
+        # noise: the term the likelihood score subtracts. Set by compute(), not
+        # for do_cross.
         self.expected_y: np.ndarray | None = None
 
     # =========================================================================
@@ -535,10 +536,6 @@ class Fisher(Core, MPISharedMemoryMixin):
                     else:
                         cinv_times_dcb[cache_key] = matrix_mult(
                             C_inv2, matrix_mult(dC_b, C_inv1)
-                        )
-                        # The two map sets share only the signal.
-                        expected_y[param_idx] = 0.5 * matrix_trace(
-                            cinv_times_dcb[cache_key], self.signal_matrix
                         )
 
             self.expected_y = expected_y
@@ -836,6 +833,15 @@ class Fisher(Core, MPISharedMemoryMixin):
     # Changing the fiducial (ADR-0024)
     # =========================================================================
 
+    def setup_cls(self, lmax: int | None = None):
+        super().setup_cls(lmax)
+        # A copy, because setup_beams smooths the stored spectra in place.
+        # Read-only, because an edit here would change nothing.
+        manager = self.collection.spectra_manager
+        self.fiducial_spectra = {k: manager._cls_dict[k].copy() for k in manager.labels}
+        for values in self.fiducial_spectra.values():
+            values.flags.writeable = False
+
     def set_fiducial(self, cls: dict[str, np.ndarray]) -> None:
         """Change the fiducial spectra of a completed run and recompute F.
 
@@ -847,8 +853,8 @@ class Fisher(Core, MPISharedMemoryMixin):
         ----------
         cls : dict of numpy.ndarray
             ``C_ℓ`` indexed by ℓ and keyed by label (``"EE"``), before the beam,
-            in the units of :attr:`fiducial_cls`. Labels left out keep their
-            current spectrum; ``"TE"`` alone also sets ``"ET"``. Only
+            in the units of :attr:`fiducial_spectra`. Labels left out keep their
+            current spectrum; ``"ET"`` is read as ``"TE"``. Only
             ``lmin <= ℓ <= lmax`` is read: the multipoles outside stay at the
             spectra of the first run, on every path. At each ℓ the spectra must
             form a valid covariance: no negative auto-spectrum, no
@@ -860,7 +866,7 @@ class Fisher(Core, MPISharedMemoryMixin):
         """
         self._require_run()
         # Everything that can be wrong with cls is found before anything changes.
-        new = self._on_root(lambda: self._merge_fiducial(cls, must_be_valid=True))
+        new = self._on_root(lambda: self._merge_fiducial(cls))
 
         self._injected_cls_data = new
         self.setup_cls(lmax=self.lmax_signal)
@@ -894,18 +900,17 @@ class Fisher(Core, MPISharedMemoryMixin):
                     self.noise_cov2 = shared[1]
         self.compute()
 
-    def _merge_fiducial(self, cls: dict, must_be_valid: bool = False) -> dict:
+    def _merge_fiducial(self, cls: dict) -> dict:
         """Current fiducial with the inference window of ``cls`` written in."""
-        unknown = set(cls) - set(self.fiducial_cls)
-        if unknown:
-            raise KeyError(
-                f"Unknown spectrum labels {sorted(unknown)}. "
-                f"Legal labels: {list(self.fiducial_cls)}"
-            )
         window = slice(self.params.lmin, self.params.lmax + 1)
-        new = {label: values.copy() for label, values in self.fiducial_cls.items()}
-        for label, values in cls.items():
-            values = np.asarray(values, dtype=np.float64)
+        new = {label: values.copy() for label, values in self.fiducial_spectra.items()}
+        names = [name.upper() for name in self.params.labels]
+        mirror = {b + a: a + b for a in names for b in names}
+        for label in sorted(cls, key=lambda k: k in new):  # TE wins over ET
+            target = label if label in new else mirror.get(label)
+            if target not in new:
+                raise KeyError(f"Unknown spectrum label {label}. Legal: {list(new)}")
+            values = np.asarray(cls[label], dtype=np.float64)
             if values.ndim != 1 or len(values) <= self.params.lmax:
                 raise ValueError(
                     f"{label} must be indexed by ell up to lmax={self.params.lmax}, "
@@ -913,49 +918,9 @@ class Fisher(Core, MPISharedMemoryMixin):
                 )
             if not np.isfinite(values[window]).all():
                 raise ValueError(f"{label} has non-finite values")
-            new[label][window] = values[window]
-        layout = SlotLayout(self)
-        for given, others in layout.same_spectrum(cls):
-            for other in others:
-                new[other][window] = new[given][window]
-        if must_be_valid:
-            layout.check_covariance(layout.matrices(new))
+            new[target][window] = values[window]
+        SlotLayout(self).check_covariance(new)
         return new
-
-    def get_fisher_matrix_at(self, cls: dict[str, np.ndarray]) -> np.ndarray | None:
-        """F at other spectra, rescaled from this run without a new one.
-
-        Use it as the inverse covariance when fitting a theory to the
-        bandpowers: evaluate it at the best fit, refit, and repeat until stable.
-        F at a fiducial that was itself estimated from the maps gives too much
-        weight to the bins that fluctuated low, and biases the fit low
-        (Bond, Jaffe & Knox 1998, sec. VI).
-
-        In each bin F is taken to scale with signal plus noise as it does on the
-        full sky, ``F ∝ (C_b + N_b)⁻²``, or its matrix form for several fields
-        (Hamimeche & Lewis 2008). ``C_b + N_b = F⁻¹ E[y]`` comes from this run.
-        It is exact when ``cls`` is the fiducial. Where noise dominates and the
-        fitted amplitude is itself poorly known, prefer F at a fixed fiducial.
-
-        Parameters
-        ----------
-        cls : dict of numpy.ndarray
-            As in :meth:`set_fiducial`.
-
-        Returns
-        -------
-        numpy.ndarray or None
-            Same layout as :meth:`get_fisher_matrix`. ``None`` on worker ranks.
-        """
-        self._require_run()
-        if self.params.do_cross:
-            raise NotImplementedError(
-                "get_fisher_matrix_at needs one noise covariance; with do_cross=True "
-                "call set_fiducial(cls) and get_fisher_matrix() instead"
-            )
-        if self.rank != 0:
-            return None
-        return fisher_at(self, self._merge_fiducial(cls))
 
     # =========================================================================
     # Result Retrieval

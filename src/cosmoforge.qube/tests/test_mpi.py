@@ -277,7 +277,7 @@ def test_iterate_fiducial_under_mpi(comm, config_resolver, basis):
     F, y = fisher.fisher, qml.qml_results
     if root:
         F, y = F.copy(), y.copy()
-        start = {k: v.copy() for k, v in fisher.fiducial_cls.items()}
+        start = {k: v.copy() for k, v in fisher.fiducial_spectra.items()}
     # Only rank 0's spectra are read.
     qml.set_fiducial({k: 2 * v for k, v in start.items()} if root else None)
     if root:
@@ -287,5 +287,6 @@ def test_iterate_fiducial_under_mpi(comm, config_resolver, basis):
         np.testing.assert_allclose(fisher.fisher, F, rtol=1e-10)
         np.testing.assert_allclose(qml.qml_results, y, rtol=1e-8)
     qml.iterate_fiducial(max_iter=1, tol=np.inf)
+    qml.iterate_fiducial(lambda spectra: spectra.fiducial_spectra)
     with pytest.raises(KeyError, match="XX"):
         qml.set_fiducial({"XX": np.ones(20)} if root else None)

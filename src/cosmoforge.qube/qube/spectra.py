@@ -450,7 +450,7 @@ class Spectra(Core, MPISharedMemoryMixin):
             "basis_manager",
             "pixel_filter",
             "signal_operator",
-            "fiducial_cls",
+            "fiducial_spectra",
         ]
         for attr in attrs:
             val = getattr(self.fisher_instance, attr, None)
@@ -1322,6 +1322,9 @@ class Spectra(Core, MPISharedMemoryMixin):
         FileNotFoundError
             If input files not accessible.
         """
+        # The Fisher may have a new fiducial since __init__ (ADR-0024).
+        self._reuse_fisher_components()
+
         # Only rank 0 does the initial setup
         if self.rank == 0:
             with self._stage("spectra.setup_static"):
@@ -1392,9 +1395,6 @@ class Spectra(Core, MPISharedMemoryMixin):
             return
         self.inv_fisher_sqrt = None
         self.setup_fisher_inversion()
-        self.invfisher, self.fisher_normalized = self.comm.bcast(
-            (self.invfisher, self.fisher_normalized), root=0
-        )
         self.compute()
 
     def get_score(self) -> np.ndarray | None:
@@ -1403,9 +1403,8 @@ class Spectra(Core, MPISharedMemoryMixin):
         ``½ dᵀC⁻¹P_bC⁻¹d − ½ tr(P_b C⁻¹)``: the raw estimate minus all it is
         expected to contain, noise and signal, including the signal outside
         ``[lmin, lmax]``. ``F⁻¹`` times it is the Newton step towards the
-        maximum-likelihood bandpowers. With ``do_cross=True`` the expectation is
-        that of the signal the two maps share; the result has zero mean at the
-        true spectra but is not the gradient of a likelihood.
+        maximum-likelihood bandpowers. ``do_cross=True`` is refused: the
+        cross estimate is not the gradient of a likelihood.
 
         Returns
         -------
@@ -1415,20 +1414,22 @@ class Spectra(Core, MPISharedMemoryMixin):
         """
         if self.qml_results is None:
             raise RuntimeError("Call run() before get_score().")
-        if self.params.do_cross and self.basis_manager is not None:
+        if self.params.do_cross:
             raise NotImplementedError(
-                "get_score with do_cross=True needs the traditional path (basis=False)"
+                "With do_cross=True the estimate is not the gradient of a likelihood, "
+                "so there is no score. Iterate with your own rule instead: "
+                "iterate_fiducial(update) or set_fiducial(cls)."
             )
         if self.rank != 0:
             return None
-        if self.fiducial_cls is not self.fisher_instance.fiducial_cls:
+        if self.fiducial_spectra is not self.fisher_instance.fiducial_spectra:
             raise RuntimeError(
                 "The fiducial of the shared Fisher was changed from outside this "
                 "Spectra. Call set_fiducial() here first, or give each Spectra its "
                 "own Fisher."
             )
         y = self.qml_results
-        if not self.params.do_cross and getattr(self.params, "remove_nb", False):
+        if getattr(self.params, "remove_nb", False):
             y = y + self.qml_noise_bias
         return y - self.fisher_instance.expected_y
 
@@ -1450,7 +1451,8 @@ class Spectra(Core, MPISharedMemoryMixin):
         The default update needs no model of the fields: it multiplies the
         starting spectra by a few smooth functions of ℓ and moves their
         coefficients by Newton steps on :meth:`get_score`. Any positive starting
-        spectrum works, for example a flat one. To follow your own rule instead,
+        spectrum works, for example a flat one; a start within a factor of 10 of
+        the data converges best. To follow your own rule instead,
         pass ``update``, or write the loop around :meth:`set_fiducial`.
 
         Parameters
@@ -1458,9 +1460,9 @@ class Spectra(Core, MPISharedMemoryMixin):
         update : callable, optional
             Called on rank 0 with this ``Spectra``; returns the next fiducial as
             :meth:`Fisher.set_fiducial` takes it.
-            :class:`~qube.OutputSmoothing` is ready to use. ``fiducial_cls`` is read-only:
-            build a new dict. The other ranks wait meanwhile, so under MPI it must
-            not call a collective method. The bandpower window is one: take
+            :func:`~qube.output_smoothing` is ready to use. The other ranks wait
+            meanwhile, so under MPI it must not call a collective method. The
+            bandpower window is one: take
             :meth:`Fisher.get_bandpower_window_function` before the iteration.
         n_functions : int
             Smooth functions per spectrum in the default update. More follow the
@@ -1475,7 +1477,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         Returns
         -------
         dict of numpy.ndarray
-            The final fiducial, also at :attr:`fiducial_cls`.
+            The final fiducial, also at :attr:`fiducial_spectra`.
 
         Notes
         -----
@@ -1483,22 +1485,23 @@ class Spectra(Core, MPISharedMemoryMixin):
         on its own, run one ``Fisher`` and ``Spectra`` per map: the iteration
         changes the ``Fisher`` it was given.
 
-        To fit a theory to the result, take the inverse covariance from
-        :meth:`Fisher.get_fisher_matrix_at` at that theory. F at the iterated
-        fiducial still remembers the fluctuations of the data and biases the fit
-        low by a fraction of its error.
+        F at the iterated fiducial still remembers the fluctuations of the data,
+        and biases a later fit low. To fit a theory, call :meth:`set_fiducial`
+        with it and use the F and the estimates of that run.
         """
+        if max_iter < 1:
+            raise ValueError(f"max_iter must be >= 1, got {max_iter}")
         if self.qml_results is None:
             self.run()
         rule = SmoothScaling(n_functions) if update is None else update
         step = np.inf
         for i in range(max_iter):
             cls = self._on_root(lambda: rule(self))
-            before = getattr(self, "fiducial_cls", None)  # rank 0 only at first
+            before = getattr(self, "fiducial_spectra", None)  # rank 0 only at first
             self.set_fiducial(cls)
             if self.rank == 0:
                 layout = SlotLayout(self.fisher_instance)
-                move = layout.binned_vector(self.fiducial_cls)
+                move = layout.binned_vector(self.fiducial_spectra)
                 move -= layout.binned_vector(before)
                 step = float(np.sqrt(move @ self.fisher_instance.fisher @ move))
                 self.log(f"Fiducial update {i + 1}: moved by {step:.3f} sigma", level=2)
@@ -1513,7 +1516,7 @@ class Spectra(Core, MPISharedMemoryMixin):
                     UserWarning,
                     stacklevel=2,
                 )
-        return self.fiducial_cls
+        return self.fiducial_spectra
 
     def _broadcast_variables(self):
         """Broadcast essential data from master to all MPI worker processes."""
@@ -1908,7 +1911,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         """
         y = self.qml_results
 
-        W = self.fisher_instance.get_window_matrix()
+        W = self.fisher_normalized  # the F these estimates were made with
         if W is None:
             raise ValueError("Window matrix not available from Fisher instance.")
 
@@ -2328,7 +2331,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         if self.rank != 0:
             return None
 
-        W = self.fisher_instance.get_window_matrix()
+        W = self.fisher_normalized  # the F these estimates were made with
         if W is None:
             return None
 

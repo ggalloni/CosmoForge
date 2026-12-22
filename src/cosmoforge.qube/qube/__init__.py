@@ -1,4 +1,4 @@
-from .fiducial import OutputSmoothing
+from .fiducial import output_smoothing
 from .fisher import Fisher
 from .memory_budget import (
     BudgetConfig,
@@ -13,11 +13,11 @@ from .spectra import Spectra
 __all__ = [
     "BudgetConfig",
     "Fisher",
-    "OutputSmoothing",
     "PixelDirectBudgetConfig",
     "QUBEBudget",
     "Spectra",
     "StageBudget",
     "predict_pixel_direct_budget",
     "predict_qube_budget",
+    "output_smoothing",
 ]

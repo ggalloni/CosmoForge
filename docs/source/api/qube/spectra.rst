@@ -88,6 +88,8 @@ Changing and Iterating the Fiducial
    :no-index:
 .. automethod:: Spectra.get_score
    :no-index:
+.. autofunction:: qube.output_smoothing
+   :no-index:
 
 Results Processing
 ^^^^^^^^^^^^^^^^^^

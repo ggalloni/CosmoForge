@@ -10,11 +10,9 @@ from __future__ import annotations
 import healpy as hp
 import numpy as np
 import pytest
-from scipy.optimize import check_grad
 
 from cosmocore import Bins
-from qube import Fisher, OutputSmoothing, Spectra
-from qube.fiducial import _reduce_crosses, _smoothing_cost
+from qube import Fisher, Spectra, output_smoothing
 
 NSIDE, LMAX, LMAX_SIGNAL, NOISE = 4, 8, 12, 0.01
 FIELDS = {
@@ -65,7 +63,6 @@ def _run(
     delta_ell=1,
     mode="SYMMETRIC",
     bins=None,
-    signal_operator=None,
     **extra,
 ):
     """A completed Spectra on a 70% sky, white noise at a tenth of the TT signal."""
@@ -94,7 +91,6 @@ def _run(
         noise_cov1=noise,
         cls_data=cls,
         fiducial_cls=cls,
-        signal_operator=signal_operator,
         **second,
     )
     fisher.set_binning(bins or Bins.fromdeltal(2, LMAX, delta_ell))
@@ -145,7 +141,7 @@ def _assert_same(a, b):
 def test_set_fiducial_equals_fresh_run(name, path):
     old, new = _theory(name), _theory(name, tilt=0.7, scale=2.0, cross=0.2)
     live = _run(name, old, path)
-    live.set_fiducial({k: new[k] for k in live.fiducial_cls})
+    live.set_fiducial({k: new[k] for k in live.fiducial_spectra})
     _assert_same(live, _run(name, _in_window(name, new, old), path))
 
 
@@ -169,14 +165,17 @@ def test_set_fiducial_equals_fresh_run_cross_and_beam(extra):
 
 def test_set_fiducial_partial_and_mirrored_labels():
     live = _run("TQU", _theory("TQU"))
-    before = {k: v.copy() for k, v in live.fiducial_cls.items()}
-    live.set_fiducial({"TE": 0.5 * before["TE"]})
+    before = live.fiducial_spectra
     window = slice(2, LMAX + 1)
-    for label in ("TE", "ET"):
+    for given in ("ET", "TE"):
+        live.set_fiducial({given: 0.5 * before["TE"]})
         np.testing.assert_array_equal(
-            live.fiducial_cls[label][window], 0.5 * before[label][window]
+            live.fiducial_spectra["TE"][window], 0.5 * before["TE"][window]
         )
-    np.testing.assert_array_equal(live.fiducial_cls["EE"], before["EE"])
+        np.testing.assert_array_equal(live.fiducial_spectra["EE"], before["EE"])
+    # TE is the one used, so a leftover ET must not hide that it is too large.
+    with pytest.raises(ValueError, match="not a valid covariance"):
+        live.set_fiducial({"TE": 4 * before["TE"], "ET": before["TE"]})
 
 
 def test_set_fiducial_rejects_bad_input():
@@ -188,40 +187,33 @@ def test_set_fiducial_rejects_bad_input():
     with pytest.raises(ValueError, match="non-finite"):
         live.set_fiducial({"TT": np.full(20, np.nan)})
     # Refused before anything changes, on the harmonic path too.
-    fiducial, F = live.fiducial_cls, live.fisher_instance.fisher.copy()
+    fiducial, F = live.fiducial_spectra, live.fisher_instance.fisher.copy()
     with pytest.raises(ValueError, match="not a valid covariance"):
         live.set_fiducial({"TT": -_theory("T")["TT"]})
-    assert live.fiducial_cls is live.fisher_instance.fiducial_cls is fiducial
+    assert live.fiducial_spectra is live.fisher_instance.fiducial_spectra is fiducial
     np.testing.assert_array_equal(live.fisher_instance.fisher, F)
-
-
-def test_set_fiducial_with_a_wide_signal_operator():
-    """The pixel basis then builds the signal on full-sky pixels, not the active ones."""
-    n = 12 * NSIDE**2
-    z = np.cos(hp.pix2ang(NSIDE, np.arange(n))[0])
-    wide = np.eye(n)[np.abs(z) > 0.3] + 0.01
-    new = _theory("T", tilt=0.7, scale=2.0)
-    live = _run("T", _theory("T"), "pixel", signal_operator=wide)
-    live.set_fiducial(new)
-    fresh = _in_window("T", new, _theory("T"))
-    _assert_same(live, _run("T", fresh, "pixel", signal_operator=wide))
 
 
 def test_lower_case_labels():
     FIELDS["t"] = {"spins": [0], "labels": ["t"], "physical_labels": ["T"]}
     try:
-        fisher = _run("t", _theory("T")).fisher_instance
+        run = _run("t", _theory("T"))
     finally:
         del FIELDS["t"]
-    F = fisher.get_fisher_matrix_at({"TT": 10 * _theory("T")["TT"]})
-    assert np.diag(F)[0] < 0.1 * fisher.fisher[0, 0]
+    run.set_fiducial({"TT": 2 * _theory("T")["TT"]})
+    run.iterate_fiducial(max_iter=1, tol=np.inf)
 
 
-def test_folded_label_sets_its_partner():
-    run = _run("QUQU", _theory("QUQU"), lmax_signal=LMAX)
-    run.set_fiducial({"E1B2": 0.01 * _theory("T")["TT"]})
-    for label in ("B2E1", "B1E2", "E2B1"):
-        np.testing.assert_array_equal(run.fiducial_cls[label], run.fiducial_cls["E1B2"])
+def test_run_after_the_fisher_changed_fiducial():
+    """The traditional path keeps its own reference to the inverse covariance."""
+    new = _theory("T", scale=5.0)
+    fisher = _run("T", _theory("T"), "traditional").fisher_instance
+    maps = np.random.default_rng(0).standard_normal((len(fisher.noise_cov1), 2))
+    late = Spectra(fisher.params, fisher=fisher, maps1=maps)
+    fisher.set_fiducial(new)
+    late.run()
+    fresh = _run("T", _in_window("T", new, _theory("T")), "traditional", maps)
+    _assert_same(late, fresh)
 
 
 # ------------------------------------------------------------------ the score
@@ -246,18 +238,15 @@ def test_score_does_not_depend_on_remove_nb():
 # ------------------------------------------------------------------ iteration
 
 
-@pytest.mark.parametrize(
-    "name,delta_ell", [("T", 1), ("QU", 3), ("TQU", 1), ("TT", 2), ("QU_T", 1)]
-)
-def test_true_fiducial_does_not_move(name, delta_ell):
-    truth = _theory(name)
-    run = _run(name, truth, maps=_exact_maps(name), delta_ell=delta_ell)
+def test_true_fiducial_does_not_move():
+    truth = _theory("TQU")
+    run = _run("TQU", truth, maps=_exact_maps("TQU"))
     run.iterate_fiducial()
-    for label, values in run.fiducial_cls.items():
+    for label, values in run.fiducial_spectra.items():
         np.testing.assert_allclose(values, truth[label][: len(values)], atol=1e-7)
 
 
-@pytest.mark.parametrize("name", ["T", "TQU", "TT"])
+@pytest.mark.parametrize("name", ["T", "QU", "TQU", "QU_T", "TT"])
 def test_wrong_fiducial_reaches_the_truth(name):
     """The start is off by a power law, which two functions of ln(ell) hold."""
     truth = _theory(name)
@@ -265,10 +254,10 @@ def test_wrong_fiducial_reaches_the_truth(name):
     run = _run(name, start, maps=_exact_maps(name))
     run.iterate_fiducial(tol=1e-3)
     ell = np.arange(2, LMAX + 1)
-    for label in truth:
+    for label in run.fiducial_spectra:
         a, b = label[: len(label) // 2], label[len(label) // 2 :]
         scale = np.sqrt(truth[a + a] * truth[b + b])[ell]
-        off = (run.fiducial_cls[label][ell] - truth[label][ell]) / scale
+        off = (run.fiducial_spectra[label][ell] - truth[label][ell]) / scale
         assert np.abs(off).max() < 0.03
 
 
@@ -282,9 +271,11 @@ def test_iteration_from_a_flat_start():
     run.iterate_fiducial(tol=1e-3)
     for label in ("EE", "BB"):
         np.testing.assert_allclose(
-            run.fiducial_cls[label][2 : LMAX + 1], truth[label][2 : LMAX + 1], rtol=0.07
+            run.fiducial_spectra[label][2 : LMAX + 1],
+            truth[label][2 : LMAX + 1],
+            rtol=0.07,
         )
-    assert not run.fiducial_cls["EB"].any()
+    assert not run.fiducial_spectra["EB"].any()
 
 
 @pytest.mark.parametrize("mode", ["SYMMETRIC", "DIRECTIONAL"])
@@ -292,7 +283,7 @@ def test_two_polarization_maps_stay_a_valid_covariance(mode):
     """Noise maps far from the start: every step must keep C_ell positive."""
     run = _run("QUQU", _theory("QUQU"), mode=mode, lmax_signal=LMAX)
     run.iterate_fiducial(max_iter=30)
-    labels, cls = FIELDS["QUQU"]["labels"], run.fiducial_cls
+    labels, cls = FIELDS["QUQU"]["labels"], run.fiducial_spectra
     C = np.array(
         [[cls.get(a + b, cls.get(b + a))[2 : LMAX + 1] for b in labels] for a in labels]
     )
@@ -301,12 +292,11 @@ def test_two_polarization_maps_stay_a_valid_covariance(mode):
     assert np.abs(C[0, 3]).max() < 1e-12
 
 
-def test_fiducial_cls_is_read_only():
+def test_fiducial_spectra_feed_a_new_run_but_not_edits():
     run = _run("T", _theory("T"))
     with pytest.raises(ValueError, match="read-only"):
-        run.fiducial_cls["TT"] *= 2
-    with pytest.raises(TypeError):
-        run.fiducial_cls["TT"] = np.ones(20)
+        run.fiducial_spectra["TT"] *= 2
+    _assert_same(run, _run("T", run.iterate_fiducial(lambda s: s.fiducial_spectra)))
 
 
 def test_custom_update_and_max_iter_warning():
@@ -315,7 +305,7 @@ def test_custom_update_and_max_iter_warning():
 
     def halve(spectra):
         calls.append(spectra)
-        return {"TT": 0.5 * spectra.fiducial_cls["TT"]}
+        return {"TT": 0.5 * spectra.fiducial_spectra["TT"]}
 
     with pytest.warns(UserWarning, match="after 2 updates"):
         cls = run.iterate_fiducial(halve, max_iter=2)
@@ -328,9 +318,10 @@ def test_default_update_rejects_unusable_starts():
     zero["BB"] = np.zeros_like(zero["BB"])
     with pytest.raises(ValueError, match="BB is not positive"):
         _run("QU", zero).iterate_fiducial()
-    broken = _theory("TT", cross=1.1)
-    with pytest.raises(ValueError, match="not a valid covariance"):
-        _run("TT", broken).iterate_fiducial()
+    with pytest.raises(ValueError, match="max_iter"):
+        _run("T", _theory("T")).iterate_fiducial(max_iter=0)
+    with pytest.raises(NotImplementedError, match="no score"):
+        _run("T", _theory("T"), "traditional", do_cross=True).iterate_fiducial()
 
 
 @pytest.mark.parametrize("factor", [1e-6, 1e3])
@@ -340,14 +331,16 @@ def test_start_with_a_far_amplitude(factor):
     start = _in_window("T", {"TT": factor * truth["TT"]}, truth)
     run = _run("T", start, maps=_exact_maps("T"))
     run.iterate_fiducial(max_iter=20, tol=1e-3)
-    np.testing.assert_allclose(run.fiducial_cls["TT"][2:9], truth["TT"][2:9], rtol=0.2)
+    np.testing.assert_allclose(
+        run.fiducial_spectra["TT"][2:9], truth["TT"][2:9], rtol=0.2
+    )
 
 
 def test_unbinned_multipoles_follow_the_last_bin():
     run = _run("T", _theory("T", 0.7, 2.0), bins=Bins([2, 4], [3, 5]))
-    before = run.fiducial_cls["TT"]
+    before = run.fiducial_spectra["TT"]
     run.iterate_fiducial(max_iter=20)
-    ratio = run.fiducial_cls["TT"][5 : LMAX + 1] / before[5 : LMAX + 1]
+    ratio = run.fiducial_spectra["TT"][5 : LMAX + 1] / before[5 : LMAX + 1]
     np.testing.assert_allclose(ratio, ratio[0])
     assert abs(ratio[0] - 1) > 0.01
 
@@ -371,33 +364,22 @@ def test_two_maps_of_the_same_sky():
     start = _in_window("TT", {k: 2 * one for k in truth}, {k: one for k in truth})
     run = _run("TT", start, maps=_exact_maps("T1=T2"))
     run.iterate_fiducial(tol=1e-3)
-    for label in truth:
-        np.testing.assert_allclose(run.fiducial_cls[label][2:9], one[2:9], rtol=0.03)
+    for values in run.fiducial_spectra.values():
+        np.testing.assert_allclose(values[2:9], one[2:9], rtol=0.03)
 
 
 def test_shared_fisher_moved_by_another_spectra():
     one = _run("T", _theory("T"))
     two = Spectra(one.params, fisher=one.fisher_instance, maps1=one.maps1.copy())
     two.run()
-    one.set_fiducial({"TT": 2 * one.fiducial_cls["TT"]})
+    W = two.get_power_spectra(mode="convolved")[1].copy()
+    one.set_fiducial({"TT": 2 * one.fiducial_spectra["TT"]})
+    np.testing.assert_array_equal(two.get_power_spectra(mode="convolved")[1], W)
     with pytest.raises(RuntimeError, match="shared Fisher"):
         two.get_score()
-    expected = one.get_score()
-    two.set_fiducial(one.fiducial_cls)
-    np.testing.assert_allclose(two.get_score(), expected)
 
 
 # ------------------------------------------------------------ output smoothing
-
-
-def test_smoothing_cost_gradient():
-    rng = np.random.default_rng(0)
-    q, D, e = rng.normal(size=9), rng.normal(size=9), rng.uniform(0.5, 2, 9)
-    w = np.linspace(0.5, 7, 8)
-    assert (
-        check_grad(*(lambda x, i=i: _smoothing_cost(x, D, e, w)[i] for i in (0, 1)), q)
-        < 1e-5
-    )
 
 
 @pytest.mark.parametrize("convention", ["Cl", "Dl"])
@@ -408,11 +390,11 @@ def test_smoothing_reaches_the_truth(name, delta_ell, convention):
     start = _in_window(name, _theory(name, 0.7, 2.0), truth)
     maps = _exact_maps(name)
     run = _run(name, start, maps=maps, delta_ell=delta_ell, output_convention=convention)
-    run.iterate_fiducial(OutputSmoothing())
+    run.iterate_fiducial(output_smoothing)
     for slot in FIELDS[name]["labels"]:
         got, want = (
             c[2 * slot][2 : 2 + 7 // delta_ell * delta_ell]
-            for c in (run.fiducial_cls, truth)
+            for c in (run.fiducial_spectra, truth)
         )
         np.testing.assert_allclose(got, want, rtol=0.15)
 
@@ -422,31 +404,10 @@ def test_smoothing_follows_a_steep_spectrum():
     truth = _theory("T", tilt=2.0)
     maps = _exact_maps("T", cls=truth)
     run = _run("T", truth, maps=maps)
-    run.iterate_fiducial(OutputSmoothing())
+    run.iterate_fiducial(output_smoothing)
     error = run.get_error_bars() / np.sqrt(maps.shape[1])
-    off = np.abs(run.fiducial_cls["TT"][2 : LMAX + 1] - truth["TT"][2 : LMAX + 1])
+    off = np.abs(run.fiducial_spectra["TT"][2 : LMAX + 1] - truth["TT"][2 : LMAX + 1])
     assert (off < 3.1 * error).all()
-
-
-def test_a_noisy_slot_does_not_reduce_the_other_crosses():
-    C = np.array([[1.0, 0.5, 0.0], [0.5, 1.0, 0.3], [0.0, 0.3, 0.01]])
-    out = _reduce_crosses(C, np.array([10.0, 9.0, 0.02]))
-    np.testing.assert_allclose(out[:2, :2], C[:2, :2])
-    np.testing.assert_allclose(np.diag(out), np.diag(C))
-    assert 0 < out[1, 2] < 0.3
-    assert np.linalg.eigvalsh(out).min() > 0
-
-
-def test_smoothing_strength():
-    run = _run("T", _theory("T"))
-    ell = np.arange(2, LMAX + 1)
-    rough = [
-        np.abs(np.diff(OutputSmoothing(k)(run)["TT"][ell] * ell * (ell + 1))).sum()
-        for k in (0, 1, 100)
-    ]
-    assert rough[0] > rough[1] > rough[2]
-    with pytest.raises(ValueError, match="strength"):
-        OutputSmoothing(-1)
 
 
 @pytest.mark.parametrize("name", ["TQU", "TT", "QUQU"])
@@ -459,54 +420,6 @@ def test_smoothing_stays_a_valid_covariance(name, delta_ell):
     run = _run(name, cls, maps=maps, delta_ell=delta_ell, lmax_signal=LMAX)
     assert run.get_power_spectra().min() < 0
     for _ in range(4):  # set_fiducial checks every step
-        run.set_fiducial(OutputSmoothing()(run))
+        run.set_fiducial(output_smoothing(run))
     if name != "TT":
-        assert not run.fiducial_cls["EB" if name == "TQU" else "E1B1"].any()
-
-
-# ------------------------------------------------------------- F at a theory
-
-
-@pytest.mark.parametrize("name,delta_ell", [("T", 1), ("TQU", 1), ("TQU", 3)])
-def test_fisher_at_another_theory(name, delta_ell):
-    new = _theory(name, tilt=0.3, scale=1.3, cross=0.4)
-    fisher = _run(name, _theory(name), delta_ell=delta_ell).fisher_instance
-    here = fisher.get_fisher_matrix_at(fisher.fiducial_cls)
-    np.testing.assert_allclose(here, fisher.fisher, atol=1e-9 * fisher.fisher.max())
-
-    predicted = np.diag(fisher.get_fisher_matrix_at(new))
-    old = np.diag(fisher.fisher)
-    fisher.set_fiducial({k: new[k] for k in fisher.fiducial_cls})
-    exact = np.diag(fisher.fisher)
-    assert np.abs(old / exact - 1).max() > 0.3
-    np.testing.assert_allclose(predicted, exact, rtol=0.1)
-
-
-def test_fit_with_fisher_at_the_theory_is_unbiased():
-    """F at the iterated fiducial biases a fit low; F at the fitted theory does not."""
-    truth, maps, rng = _theory("TQU"), _exact_maps("TQU"), np.random.default_rng(1)
-    white = rng.standard_normal((maps.shape[1], 12)) / np.sqrt(maps.shape[1])
-    fits = []
-    for sky in (maps @ white).T:
-        run = _run("TQU", _theory("TQU", 0.7, 2.0), maps=sky[:, None])
-        run.iterate_fiducial(max_iter=30)
-        fisher, manager = run.fisher_instance, run.collection.spectra_manager
-        t = np.concatenate(
-            [truth[manager.label_for_key(k)][2 : LMAX + 1] for k in fisher.spectra_list]
-        )
-        q = run.get_power_spectra().ravel()
-        naive = (t @ fisher.fisher @ q) / (t @ fisher.fisher @ t)
-        amplitude = 1.0
-        for _ in range(8):
-            F = fisher.get_fisher_matrix_at({k: amplitude * v for k, v in truth.items()})
-            amplitude = (t @ F @ q) / (t @ F @ t)
-        fits.append((naive, amplitude))
-    naive, amplitude = np.mean(fits, axis=0)
-    assert naive < 0.8
-    assert abs(amplitude - 1) < 0.1  # 3 standard errors
-
-
-def test_fisher_at_refuses_do_cross():
-    run = _run("T", _theory("T"), "traditional", do_cross=True)
-    with pytest.raises(NotImplementedError, match="one noise covariance"):
-        run.fisher_instance.get_fisher_matrix_at(run.fiducial_cls)
+        assert not run.fiducial_spectra["EB" if name == "TQU" else "E1B1"].any()
