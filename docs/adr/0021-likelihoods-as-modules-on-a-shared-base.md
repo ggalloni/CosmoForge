@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-21).
+Accepted (2026-12-21). Decision 2 and the saved-data format are superseded by the
+last update: the likelihoods no longer need `M` invertible.
 
 ## Context
 
@@ -110,3 +111,38 @@ noise or basis.
 Spectra, beam and grid still come from the config: the file is data, not
 theory. Multipoles outside the basis range stay frozen in `N_h` at the
 writer's fiducial.
+
+## Update (2026-12-22): the likelihoods do not need N_h
+
+Decision 2 made `ALMSLike` refuse a run whenever `M` could not be inverted. On a
+sky cut that happens well before `n_modes > n_pix`. Modes with `ℓ ≤ lmax` can be
+combined into functions that live almost entirely behind the mask; `M`'s
+eigenvalue for them is tiny but not zero, so `N_h = M⁻¹` is defined but spans more
+digits than float64 has. It depends on mask and `lmax` together and not on the
+noise or the pixelisation: with polarisation on 54% of the sky at `nside = 16`,
+the smallest eigenvalue over the largest is `1e-11` at `lmax = 20` and below
+round-off at `lmax = 29`. A 70% band cut is still fine at `lmax = 29`.
+
+- **Root form.** The compressed data are `A`, triangular with `AᵀA = M`, and `z`
+  with `Aᵀz = V N⁻¹ d`, from a QR factorisation of the noise-whitened `Vᵀ`. `A`'s
+  condition number is the square root of `M`'s, so the hidden modes keep their
+  digits.
+- **Full likelihood.** With `R = Λ^{1/2}` (block-diagonal in `(ℓ, m)`, so sparse),
+  `dᵀC⁻¹d = dᵀN⁻¹d − (Rb)ᵀ(I + RMR)⁻¹(Rb)` and
+  `ln|C| = ln|N| + ln|I + RMR|`, with `b = V N⁻¹ d`. The matrix to factor has
+  eigenvalues `≥ 1`, whatever `M` is, and `Λ` may be singular (no B signal).
+- **Marginals.** A second QR with the other modes first leaves `target`'s own
+  `(A, z)` in the last block. It has the values and the scale of the `N_h` form.
+- **Conditionals.** Joint minus the marginal of `condition_on`. With `Λ_tg = 0` the
+  conditioning set is folded into `target`'s data and reused while `Λ_gg` is
+  unchanged; with `Λ_tg ≠ 0` each point factors the joint.
+- **What still raises.** `get_alm` and `get_N_h`, when `M`'s reciprocal condition
+  number is below `1e-12` (a Cholesky factorisation can succeed on round-off and
+  return a meaningless `N_h`). `target`, when `A`'s is (column-normalised): the
+  error on `ln L` grows as round-off over that number.
+- **Saved data.** The file holds `A`, `Z1` (`Z2`), `DND` and `ln|N|` instead of `â`,
+  `N_h` and their offsets (`CFVERS = 2`). Version 1 was never released and is refused.
+- **Rejected: `M + εI`.** It is a prior on every mode, so it changes the
+  likelihood, and it needs a tuned `ε`.
+- **Rejected: a Schur complement of `M` with an eigenvalue cut.** On the 54% mask
+  the marginal of B moved by 0.1 in `ln L` between cuts of `1e-13` and `1e-10`.

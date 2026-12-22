@@ -72,10 +72,55 @@ def test_refuses_non_harmonic_basis(tqu_cfg):
         ALMSLike(tqu_cfg, "pixel")
 
 
-def test_run_refuses_before_scanning(tqu_cfg):
+def test_run_with_target_refuses_before_scanning(tqu_cfg):
     tqu_cfg["lmax"] = 16
-    with pytest.raises(ValueError, match="n_modes"):
-        ALMSLike(tqu_cfg, "harmonic").run()
+    with pytest.raises(ValueError, match="without any data"):
+        ALMSLike(tqu_cfg, "harmonic", target="B").run()
+
+
+@pytest.mark.parametrize("do_cross", [False, True])
+def test_singular_m_matches_the_pixel_likelihood(tqu_cfg, tmp_path, do_cross):
+    """More modes than pixels: no â, but the full likelihood and its file hold."""
+    tqu_cfg["lmax"] = 16
+    alm = _setup(ALMSLike, tqu_cfg)
+    ref = _setup(PICSLike, tqu_cfg, basis=False)
+    if do_cross:
+        rng = np.random.default_rng(20261221)
+        maps2 = alm.maps1 + 0.01 * rng.standard_normal(alm.maps1.shape)
+        for pl in (alm, ref):
+            pl.params.do_cross = True
+            pl.maps2 = maps2
+            pl._invalidate_data_cache()
+    alm.save_data(tmp_path / "alm.fits")
+    loaded = _load(dict(tqu_cfg, do_cross=do_cross), tmp_path / "alm.fits")
+    for point in ref.parameter_grid.grid_points:
+        expected = ref._compute_likelihood_point(point)
+        for pl in (alm, loaded):
+            np.testing.assert_allclose(
+                pl._compute_likelihood_point(point), expected, rtol=1e-8
+            )
+    with pytest.raises(ValueError, match="cannot be computed reliably"):
+        loaded.get_N_h()
+
+
+def test_zero_bb_is_a_valid_spectrum(tqu_cfg):
+    """Λ may be singular (no B signal); only an indefinite Λ is refused."""
+    alm = _setup(ALMSLike, tqu_cfg)
+    Lambda = alm.basis_manager._build_lambda_matrix(
+        alm._point_c_ell(alm.parameter_grid.grid_points[0])
+    )
+    b = alm.select_modes("B")
+    Lambda[:, b] = Lambda[b, :] = 0.0
+    a, _, N_h, chi2_off, logdet_off = alm._alm_data()
+    C = Lambda + N_h
+    chi2 = np.einsum("in,in->n", a, np.linalg.solve(C, a)) + chi2_off
+    expected = -0.5 * (chi2 + np.linalg.slogdet(C)[1] + logdet_off)
+    np.testing.assert_allclose(
+        -0.5 * sum(alm._sector_point(Lambda, *alm._sector("full"))), expected, rtol=1e-9
+    )
+    Lambda[b, b] = -1.0
+    with pytest.raises(np.linalg.LinAlgError, match="^dpotrf"):
+        alm._sector_point(Lambda, *alm._sector("full"))
 
 
 def test_run_refuses_a_bad_target_before_scanning(tqu_cfg):
@@ -168,6 +213,45 @@ def test_marginal_b_matches_pixel_likelihood_with_t_e_deprojected(tqu_cfg):
     )
     # Same shape across the grid, per simulation; the constant is θ-independent.
     # The filtered pixel ln L is ~1e6, so float64 cancellation sets the floor.
+    np.testing.assert_allclose(
+        lnl_alm - lnl_alm[:1],
+        lnl_pix - lnl_pix[:1],
+        rtol=0,
+        atol=1e-9 * np.abs(lnl_pix).max(),
+    )
+    assert np.ptp(lnl_alm) > 1.0
+
+
+def test_marginal_is_exact_where_n_h_is_not_computable(tqu_cfg):
+    """A sky cut hides some modes from M's double precision, not from its root."""
+    import healpy as hp
+
+    from cosmocore.filters import Filter
+
+    z = hp.pix2vec(4, np.arange(192))[2]
+    mask = np.repeat((z > -0.3)[:, None], 3, axis=1).astype(float)
+    tqu_cfg["lmax"] = 9
+    alm = _setup(ALMSLike, tqu_cfg, lmax_signal=9, target="B", mask=mask)
+    with pytest.raises(ValueError, match="cannot be computed reliably"):
+        alm.get_N_h()
+    g = np.concatenate([alm.select_modes("T"), alm.select_modes("E")])
+    deproject = Filter.from_deprojection(
+        alm.basis_manager._V[g].T, template_epsilon=1e-20
+    )
+    pix = _setup(
+        PICSLike,
+        tqu_cfg,
+        lmax_signal=9,
+        basis=False,
+        pixel_filter=deproject,
+        mask=mask,
+    )
+    lnl_alm, lnl_pix = (
+        np.array(
+            [pl._compute_likelihood_point(p)[1] for p in alm.parameter_grid.grid_points]
+        )
+        for pl in (alm, pix)
+    )
     np.testing.assert_allclose(
         lnl_alm - lnl_alm[:1],
         lnl_pix - lnl_pix[:1],
