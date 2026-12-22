@@ -105,16 +105,14 @@ def _run(
     return spectra
 
 
-def _exact_maps(name, lmax_signal=LMAX_SIGNAL, cls=None):
+def _exact_maps(name, cls=None):
     """As many maps as pixels, with sample covariance S(_theory) + N exactly."""
-    source = {"QU_T": "TQU", "T1=T2": "TT"}.get(name, name)
+    source = "TT" if name == "T1=T2" else name
     cls = _theory(source) if cls is None else cls
     if name == "T1=T2":
         cls = dict.fromkeys(cls, cls["T1T1"])
-    run = _run(source, cls, path="pixel", lmax_signal=lmax_signal)
-    S = run.fisher_instance._signal_matrix(lmax_signal)
-    if name == "QU_T":  # the pixel kernels leave TE out when spin 2 comes first
-        S = np.roll(S, -(len(S) // 3), axis=(0, 1))
+    run = _run(source, cls, path="pixel")
+    S = run.fisher_instance._signal_matrix(LMAX_SIGNAL)
     N = np.diag(NOISE * np.random.default_rng(3).uniform(0.5, 1.5, len(S)))
     return np.linalg.cholesky(S + N) * np.sqrt(len(S))
 
@@ -253,10 +251,7 @@ def test_score_does_not_depend_on_remove_nb():
 )
 def test_true_fiducial_does_not_move(name, delta_ell):
     truth = _theory(name)
-    top = LMAX if name == "QU_T" else LMAX_SIGNAL  # no pixel-kernel tail there
-    run = _run(
-        name, truth, maps=_exact_maps(name, top), delta_ell=delta_ell, lmax_signal=top
-    )
+    run = _run(name, truth, maps=_exact_maps(name), delta_ell=delta_ell)
     run.iterate_fiducial()
     for label, values in run.fiducial_cls.items():
         np.testing.assert_allclose(values, truth[label][: len(values)], atol=1e-7)
