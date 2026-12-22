@@ -144,6 +144,14 @@ Unreleased
 
 **Fixed:**
 
+* ``spins: [2, 0]`` (polarisation declared before temperature) now gives the
+  same results as ``[0, 2]``. The pixel-space signal covariance left out its
+  temperature-polarisation block, its derivatives were filled from the wrong
+  pixels, and with a temperature mask different from the polarisation one part
+  of the temperature block was zero. This changed the Fisher matrix and the
+  estimates on the pixel and traditional paths, and on the harmonic and
+  compressed paths when ``lmax_signal > lmax``. Runs with ``[0, 2]`` are
+  unchanged.
 * ``qube-memory-budget`` counts every dense array a pixel filter keeps (issue
   #98). ``BudgetConfig`` and ``PixelDirectBudgetConfig`` take ``filter_kind``
   (``None``, ``"projector"`` or ``"graded"``) and ``carries_q_removed``; the

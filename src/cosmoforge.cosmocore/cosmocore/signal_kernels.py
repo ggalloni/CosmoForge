@@ -423,7 +423,7 @@ def compute_signal_matrix(
         If cross-correlation between different spin-2 fields is requested.
     """
     spins = fields.spin
-    npixs = fields.n_active
+    npixs = [field.n_active[0] for field in fields.fields]  # per field, like spins
 
     row_offset = 0
     for i, (npix_i, spin_i) in enumerate(zip(npixs, spins)):
@@ -491,10 +491,14 @@ def compute_signal_matrix(
                         legendre,
                     )
                 else:
+                    # The kernel fills (spin 2, spin 0); only the lower block,
+                    # its transpose here, survives _copy_lower_to_upper.
                     compute_02_contribution(
-                        cl13,
                         cl12,
-                        S[row_offset : row_offset + nrow, col_offset : col_offset + ncol],
+                        cl13,
+                        S[
+                            col_offset : col_offset + ncol, row_offset : row_offset + nrow
+                        ].T,
                         lf_j.point_vectors[:, :],
                         lf_i.point_vectors[:, :],
                         legendre,
@@ -745,7 +749,7 @@ def do_derivative_step(S, spectrum, current_ell, fields: FieldCollection):
     no-silent-breakage policy for free (ADR-0018).
     """
     spins = fields.spin
-    npixs = fields.n_active
+    npixs = [field.n_active[0] for field in fields.fields]  # per field, like spins
     label = fields.spectra_labels[spectrum]
 
     S.fill(0.0)
@@ -805,10 +809,11 @@ def do_derivative_step(S, spectrum, current_ell, fields: FieldCollection):
                 col_offset : col_offset + ncol, row_offset : row_offset + nrow
             ].T
     elif (spin_i, spin_j) in [(0, 2), (2, 0)]:
+        # The kernel fills (spin 2, spin 0).
         derivative_step_02(
-            block,
-            point_vectors_i,
-            point_vectors_j,
+            block if spin_i == 0 else block.T,
+            point_vectors_i if spin_i == 0 else point_vectors_j,
+            point_vectors_j if spin_i == 0 else point_vectors_i,
             current_ell,
             mode,
             legendre,
