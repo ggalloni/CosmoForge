@@ -275,8 +275,8 @@ def fisher_at(fisher, cls: dict) -> np.ndarray:
     bad = np.linalg.eigvalsh(np.stack([T_fid, T_new])).min(axis=(0, 2)) <= 0
     if bad.any():
         raise ValueError(
-            f"Signal plus noise is not positive in bins {list(np.flatnonzero(bad))[:5]}: "
-            "the data hardly constrain them, or the spectra are too low there. F "
+            "Signal plus noise is not positive in bins "
+            f"{np.flatnonzero(bad).tolist()[:5]}: the data hardly constrain them, or the spectra are too low there. F "
             "cannot be rescaled; use set_fiducial(cls) instead."
         )
 

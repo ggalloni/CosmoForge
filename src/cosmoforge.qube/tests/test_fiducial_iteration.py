@@ -443,6 +443,21 @@ def test_fisher_at_another_theory(name, delta_ell):
     np.testing.assert_allclose(predicted, exact, rtol=0.1)
 
 
+def test_fisher_at_is_exact_without_noise(monkeypatch):
+    """The cut sky enters the rescaling only through the noise."""
+    monkeypatch.setitem(globals(), "NOISE", 1e-7)
+    new = _theory("TQU", tilt=0.3, scale=2.0, cross=0.1)
+    fisher = _run("TQU", _theory("TQU"), lmax_signal=LMAX).fisher_instance
+    predicted = fisher.get_fisher_matrix_at(new)
+    fisher.set_fiducial(new)
+    sigma = np.sqrt(np.diag(fisher.fisher))
+    np.testing.assert_allclose(
+        predicted / np.outer(sigma, sigma),
+        fisher.fisher / np.outer(sigma, sigma),
+        atol=1e-3,
+    )
+
+
 def test_fit_with_fisher_at_the_theory_is_unbiased():
     """F at the iterated fiducial biases a fit low; F at the fitted theory does not."""
     truth, maps, rng = _theory("TQU"), _exact_maps("TQU"), np.random.default_rng(1)

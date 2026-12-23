@@ -934,8 +934,10 @@ class Fisher(Core, MPISharedMemoryMixin):
         In each bin F is taken to scale with signal plus noise as it does on the
         full sky, ``F ∝ (C_b + N_b)⁻²``, or its matrix form for several fields
         (Hamimeche & Lewis 2008). ``C_b + N_b = F⁻¹ E[y]`` comes from this run.
-        It is exact when ``cls`` is the fiducial. :meth:`set_fiducial` gives the
-        exact F at the price of a new computation.
+        It is exact when ``cls`` is the fiducial, and misses the effect of E-to-B
+        leakage on F. The derivation is in the tutorial *Iterating the fiducial
+        spectra*. :meth:`set_fiducial` gives the exact F at the price of a new
+        computation.
 
         Parameters
         ----------

@@ -109,9 +109,52 @@ way, refit until stable:
        F = fisher.get_fisher_matrix_at({k: A * shape[k] for k in shape})
        A = (t @ F @ q) / (t @ F @ t)                              # delta_ell = 1
 
-In our test both ways bring the bias on the amplitude below 0.5% in EE and BB. The rescaling
-is approximate, about 10% on the diagonal of F for spectra 30% away. Where noise dominates and
-the amplitude itself is poorly known, the loop is unstable: keep F at a fixed fiducial there.
+In our test both ways bring the bias on the amplitude below 0.5% in EE and BB. Where noise
+dominates and the amplitude itself is poorly known, the loop is unstable: keep F at a fixed
+fiducial there.
+
+How F is rescaled
+~~~~~~~~~~~~~~~~~
+
+Write the signal covariance as :math:`Y \Lambda Y^T`, with the modes :math:`a_{\ell m}` of all
+fields in the columns of :math:`Y`. When every mode is measured, the exact Fisher matrix is
+
+.. math::
+
+   F_{ij} = \tfrac12 \mathrm{tr}\left[E_i\, T^{-1} E_j\, T^{-1}\right], \qquad
+   T = \Lambda + N_h, \qquad N_h = (Y^T N^{-1} Y)^{-1},
+
+where :math:`E_i = \partial\Lambda/\partial q_i`. The mask enters only through :math:`N_h`. On the
+full sky with uniform noise, :math:`T` is one small matrix :math:`T_\ell = C_\ell + N_\ell` over the
+fields (T, E, B), repeated for each :math:`m`. For new spectra :math:`T' = T + C' - C`, take
+
+.. math::
+
+   G = T^{1/2}\, T'^{-1/2} \quad\Rightarrow\quad G^T T^{-1} G = T'^{-1}
+   \quad\Rightarrow\quad
+   F'[E_i, E_j] = F[G E_i G^T,\; G E_j G^T].
+
+So the new F is the old one between transformed derivatives. Since :math:`G E_i G^T` is a
+combination of the spectra of the same bin, this is a matrix product, :math:`F' = B^T F B`. For one
+field, :math:`F'_{bb'} = (T_b/T'_b)\, F_{bb'}\, (T_{b'}/T'_{b'})`.
+
+On a cut sky :math:`N_h` couples multipoles and fields. ``get_fisher_matrix_at`` keeps the F of your
+run, with its couplings, and applies the same :math:`B` with one :math:`T_b` per bin,
+
+.. math::
+
+   T_b = \left(F^{-1} y\right)_b, \qquad
+   y_b = \tfrac12 \mathrm{tr}\left[P_b C^{-1}\right],
+
+the mean of the QML estimate before the noise bias is subtracted: :math:`C_b` plus the noise in
+bin :math:`b`.
+
+The result is exact at the fiducial of the run, on the full sky with uniform noise and
+:math:`\Delta\ell = 1`, and wherever :math:`N_h` is negligible. Elsewhere it is an approximation. At
+:math:`N_{side} = 8` and :math:`\ell \le 12`, with all spectra 30% higher, the diagonal of F is off by up
+to 1% in EE and 7% in BB on 40% of the sky. It misses E-to-B leakage: there, with only EE 30%
+higher, the exact :math:`F_{BB}` falls by up to 14% while the rescaled one stays put. On small
+patches, or when the new spectra are far from the old ones, use ``set_fiducial``.
 
 Using your own rule
 -------------------
