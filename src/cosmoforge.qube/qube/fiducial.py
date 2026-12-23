@@ -10,6 +10,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.optimize import minimize
 
+from cosmocore.basics import matrix_function_symm
+
 #: Prior width on ln(C / C_start) for each smooth function: a direction the
 #: data do not constrain stays at the starting spectrum.
 PRIOR_WIDTH = 2.0
@@ -140,8 +142,7 @@ class SmoothScaling:
         x = 2 * (x - x[0]) / max(x[-1] - x[0], 1e-12) - 1
         phi = np.polynomial.legendre.legvander(x, self.n_functions - 1)
 
-        e, U = np.linalg.eigh(M)
-        R = (U * np.sqrt(np.maximum(e, 0.0))[:, None, :]) @ np.swapaxes(U, -1, -2)
+        R = matrix_function_symm(M, lambda e: np.sqrt(np.maximum(e, 0.0)))
         used = values.any(axis=0)
         generators = layout.matrices(np.eye(len(used)))[used]
         J = np.stack(
@@ -163,8 +164,7 @@ class SmoothScaling:
         shrink = max(1.0, np.abs(np.linalg.eigvalsh(D)).max() / MAX_LOG_STEP)
         # Folding E_i B_j with B_i E_j can leave the covariances: go less far.
         for _ in range(30):
-            e, U = np.linalg.eigh(D / shrink)
-            new = R @ ((U * np.exp(e)[:, None, :]) @ np.swapaxes(U, -1, -2)) @ R
+            new = R @ matrix_function_symm(D / shrink, np.exp) @ R
             new = layout.spectra(new) * used
             lowest = _min_correlation_eigenvalue(layout.matrices(new))
             if (lowest > -1e-9).all():  # 0: one sky, two maps
@@ -260,11 +260,6 @@ def output_smoothing(spectra) -> dict[str, np.ndarray]:
     return layout.pack(np.transpose(new) / to_dl[:, None], cls)
 
 
-def _power(M: np.ndarray, power: float) -> np.ndarray:
-    e, U = np.linalg.eigh(M)
-    return (U * e[..., None, :] ** power) @ np.swapaxes(U, -1, -2)
-
-
 def fisher_at(fisher, cls: dict) -> np.ndarray:
     """See :meth:`qube.Fisher.get_fisher_matrix_at`."""
     layout = SlotLayout(fisher)
@@ -286,7 +281,8 @@ def fisher_at(fisher, cls: dict) -> np.ndarray:
         )
 
     # G^T T_fid^-1 G = T_new^-1, so F_new[E, E'] = F_fid[G E G^T, G E' G^T].
-    G = _power(T_fid, 0.5) @ _power(T_new, -0.5)
+    G = matrix_function_symm(T_fid, np.sqrt)
+    G = G @ matrix_function_symm(T_new, lambda e: 1 / np.sqrt(e))
     E = layout.matrices(np.eye(n_spec))[:, None]
     image = layout.spectra(G @ E @ np.swapaxes(G, -1, -2))  # (spectrum, bin, spectrum)
     B = np.block(

@@ -9,6 +9,7 @@ from cosmocore.basics import (
     _project_and_norm,
     cholesky_factor,
     cholesky_solve,
+    matrix_function_symm,
     matrix_inverse_symm,
     matrix_slogdet,
     matrix_slogdet_symm,
@@ -271,6 +272,16 @@ def test_smw_performance_comparison(capsys):
     # the n_iterations inner loop, so the per-iter delta against direct inversion
     # is comparable to CI runner noise (~0.3 ms on 14 ms baseline). This test
     # exists for reporting; correctness is covered by other SMW tests.
+
+
+def test_matrix_function_symm_on_a_stack():
+    A = np.random.default_rng(0).normal(size=(5, 3, 3))
+    M = A @ np.swapaxes(A, -1, -2) + np.eye(3)
+    root = matrix_function_symm(M, np.sqrt)
+    np.testing.assert_allclose(root @ root, M, rtol=1e-12)
+    np.testing.assert_allclose(
+        matrix_function_symm(M, lambda e: 1 / e), np.linalg.inv(M), atol=1e-12
+    )
 
 
 class TestSMWLogdet:
