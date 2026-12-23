@@ -65,6 +65,8 @@ Results Retrieval
    :no-index:
 .. automethod:: Fisher.get_error_bars
    :no-index:
+.. automethod:: Fisher.set_fiducial
+   :no-index:
 .. automethod:: Fisher.get_window_matrix
    :no-index:
 

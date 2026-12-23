@@ -10,6 +10,7 @@ Learn how to use CosmoForge through detailed tutorials and examples.
    in_memory_inputs
    pixel_filters
    systematics
+   iterating_fiducial
 
 .. note::
    Additional tutorials are planned for future releases:

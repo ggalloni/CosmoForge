@@ -1,3 +1,4 @@
+from .fiducial import output_smoothing
 from .fisher import Fisher
 from .memory_budget import (
     BudgetConfig,
@@ -18,4 +19,5 @@ __all__ = [
     "StageBudget",
     "predict_pixel_direct_budget",
     "predict_qube_budget",
+    "output_smoothing",
 ]

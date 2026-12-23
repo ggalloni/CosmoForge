@@ -79,6 +79,18 @@ Core Computation
 .. automethod:: Spectra.run
    :no-index:
 
+Changing and Iterating the Fiducial
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. automethod:: Spectra.set_fiducial
+   :no-index:
+.. automethod:: Spectra.iterate_fiducial
+   :no-index:
+.. automethod:: Spectra.get_score
+   :no-index:
+.. autofunction:: qube.output_smoothing
+   :no-index:
+
 Results Processing
 ^^^^^^^^^^^^^^^^^^
 

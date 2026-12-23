@@ -42,6 +42,12 @@ Unreleased
 
 **Added:**
 
+* ``Spectra.iterate_fiducial()`` brings the fiducial spectra to the data without a
+  model of the fields (ADR-0024). ``update=`` replaces the rule by your own, or by
+  ``qube.output_smoothing``, which feeds back the smoothed estimates as ECLIPSE does.
+* ``Spectra.set_fiducial(cls)`` and ``Fisher.set_fiducial(cls)`` change the fiducial
+  spectra of a completed run; ``fiducial_spectra`` holds the current ones.
+* ``Spectra.get_score()`` returns the gradient of the log-likelihood in the bandpowers.
 * ``signal_operator=`` on ``Fisher``, ``Spectra``, ``PICSLike`` and
   ``ALMSLike``: a known linear operator ``A`` on the sky signal, such as a gain,
   polarisation angle or T→P leakage that varies over the sky, or an asymmetric

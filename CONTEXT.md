@@ -30,6 +30,9 @@ in issue titles, plans, hypotheses, and test names. Do not paraphrase.
   - `"convolved"`: q + W (raw, must convolve theory).
   When a filter or mask empties bins, F is singular and only `"convolved"` is available: the other two raise `ValueError` naming the near-empty bins (issue #105).
 - **q vector** — Raw quadratic estimator output before normalisation.
+- **Fiducial** — The spectra the signal covariance is built from. `set_fiducial` changes those of a completed run inside `[lmin, lmax]`; the signal outside stays (ADR 0024).
+- **Score** — Gradient of ln L in the bandpowers at the fiducial: q minus its full expectation (noise and all signal). `Spectra.get_score()`.
+- **Fiducial iteration** — `Spectra.iterate_fiducial()`: Newton steps on the score in a few smooth functions of ℓ. Not the per-bandpower maximum-likelihood iteration, whose F biases later fits (ADR 0024).
 
 ## Computation basis
 
