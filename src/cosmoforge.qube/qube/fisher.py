@@ -923,26 +923,27 @@ class Fisher(Core, MPISharedMemoryMixin):
         return new
 
     def get_fisher_matrix_at(self, cls: dict[str, np.ndarray]) -> np.ndarray | None:
-        """F at other spectra, rescaled from this run without a new one.
+        """F for the spectra of a theory you are fitting, without a new run.
 
-        Use it as the inverse covariance when fitting a theory to bandpowers whose
-        fiducial was estimated from the data: evaluate it at the best fit, refit,
-        and repeat until stable. F at the estimated fiducial gives too much weight
-        to the bins that fluctuated low, and biases the fit low (Bond, Jaffe &
-        Knox 1998, sec. VI).
+        F sets the weight of each multipole in a fit. After iterating, the fiducial
+        follows the fluctuations of the data: multipoles that fluctuated low weigh
+        too much and the fit comes out low (Bond, Jaffe & Knox 1998, sec. VI). F at
+        a smooth theory does not have this problem. Take F at a first theory, fit,
+        take F at the best fit, and repeat until stable. Keep F fixed during each
+        fit: varying it inside a plain chi-square biases the fit high.
 
-        In each bin F is taken to scale with signal plus noise as it does on the
-        full sky, ``F ∝ (C_b + N_b)⁻²``, or its matrix form for several fields
-        (Hamimeche & Lewis 2008). ``C_b + N_b = F⁻¹ E[y]`` comes from this run.
-        It is exact when ``cls`` is the fiducial, and misses the effect of E-to-B
-        leakage on F. The derivation is in the tutorial *Iterating the fiducial
-        spectra*. :meth:`set_fiducial` gives the exact F at the price of a new
-        computation.
+        Mask and noise do not change, so this F is rescaled by the ratio of old and
+        new total power, ``F'_bb' = F_bb' (T_b / T'_b) (T_b' / T'_b')`` with
+        ``T = C + N``; for several fields the ratios are matrices. This is
+        approximate on a cut sky and misses the effect of E-to-B leakage.
+        :meth:`set_fiducial` is exact and slower. See the tutorial *Iterating the
+        Fiducial Spectra* for an example and the derivation.
 
         Parameters
         ----------
         cls : dict of numpy.ndarray
-            As in :meth:`set_fiducial`.
+            Spectra of the theory, for example from CAMB; same format as in
+            :meth:`set_fiducial`.
 
         Returns
         -------

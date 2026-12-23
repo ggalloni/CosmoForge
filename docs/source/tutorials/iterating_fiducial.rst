@@ -92,10 +92,29 @@ default (QU, 28 multipoles, 3 µK·arcmin).
 Fitting a theory afterwards
 ---------------------------
 
-In a fit you have a theory, so take F there. ``spectra.set_fiducial(theory)`` gives the exact
-F and new estimates, at the price of a new computation. ``fisher.get_fisher_matrix_at(theory)``
-rescales the F you have, in milliseconds, which suits a fit that needs F at many points. Either
-way, refit until stable:
+You need this only if you fit a theory, for example r or τ, to the iterated spectra. To
+estimate the spectra, skip it.
+
+**The problem.** In the fit, F sets the weight of each multipole, roughly
+:math:`1/(C_\ell + N_\ell)^2` with :math:`C_\ell` the fiducial. After iterating, the fiducial comes
+from the data and partly follows its fluctuations. A multipole that fluctuated low gets too much
+weight, one that fluctuated high gets too little, and the fitted amplitude comes out low: by 3% in
+EE and 5% in BB in our test.
+
+**The solution.** Compute the weights with the theory you are fitting. It is smooth, so it does not
+follow the fluctuations of single multipoles. You supply the theory: the :math:`C_\ell` of your
+model, for example from CAMB. QUBE returns the F that goes with it, and neither chooses nor fits a
+model.
+
+There are two ways to get that F:
+
+* ``spectra.set_fiducial(theory)`` computes it again. It is exact, takes seconds or more, and also
+  updates the estimated spectra. Prefer it when you fit one map.
+* ``fisher.get_fisher_matrix_at(theory)`` rescales the F you have. It is approximate, takes
+  milliseconds, and leaves the estimated spectra as they are. It is meant for many fits, for
+  example one per simulation or per model.
+
+Start from a reasonable theory, fit with its F, take F at the best fit, and repeat until stable:
 
 .. code-block:: python
 
@@ -109,12 +128,29 @@ way, refit until stable:
        F = fisher.get_fisher_matrix_at({k: A * shape[k] for k in shape})
        A = (t @ F @ q) / (t @ F @ t)                              # delta_ell = 1
 
-In our test both ways bring the bias on the amplitude below 0.5% in EE and BB. Where noise
+In our test both ways bring the bias on the amplitude below 0.5% in EE and BB.
+
+Keep F fixed during each fit, as above. In an MCMC chain, use F at the best fit for the whole
+chain. If F changes with the theory inside a plain :math:`\chi^2`, theories with more power are
+favoured only because their errors are larger, and the amplitude comes out high: by 7% to 21% in a
+full-sky toy with :math:`2 \le \ell \le 24`.
+
+Where noise
 dominates and the amplitude itself is poorly known, the loop is unstable: keep F at a fixed
 fiducial there.
 
 How F is rescaled
 ~~~~~~~~~~~~~~~~~
+
+The mask and the noise do not change, only :math:`C_\ell` does. So the F you have is multiplied by
+the ratio of the old and new total power, :math:`T = C + N`. For one field:
+
+.. math::
+
+   F'_{bb'} = F_{bb'}\; \frac{T_b}{T'_b}\; \frac{T_{b'}}{T'_{b'}}
+
+where :math:`T` is the total power in the bin with the old fiducial and :math:`T'` with the new
+theory. With T, E and B together the ratios become matrices. The rest of this section derives that.
 
 Write the signal covariance as :math:`Y \Lambda Y^T`, with the modes :math:`a_{\ell m}` of all
 fields in the columns of :math:`Y`. When every mode is measured, the exact Fisher matrix is
@@ -136,7 +172,7 @@ fields (T, E, B), repeated for each :math:`m`. For new spectra :math:`T' = T + C
 
 So the new F is the old one between transformed derivatives. Since :math:`G E_i G^T` is a
 combination of the spectra of the same bin, this is a matrix product, :math:`F' = B^T F B`. For one
-field, :math:`F'_{bb'} = (T_b/T'_b)\, F_{bb'}\, (T_{b'}/T'_{b'})`.
+field this is the formula above.
 
 On a cut sky :math:`N_h` couples multipoles and fields. ``get_fisher_matrix_at`` keeps the F of your
 run, with its couplings, and applies the same :math:`B` with one :math:`T_b` per bin,
