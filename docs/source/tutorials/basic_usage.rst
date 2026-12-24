@@ -229,6 +229,37 @@ multi-spectrum runs. Unlike the convolved-mode callable above — which assumes
 a constant spectrum within each bin — the bandpower window resolves theory
 curvature inside wide bins, so it is the correct path when bins are wide.
 
+**Give it the theory up to** ``lmax_signal``. The maps also contain signal above
+``lmax`` (and below ``lmin``). On a cut sky part of it ends up in the bandpowers,
+mostly in the last bins, which come out too high. ``get_power_spectra`` returns
+them as they are. A fit has to put the same signal in the theory, and
+``convolve_theory_for_inference`` does so when the theory starts at ``ℓ = 0`` and
+reaches ``lmax_signal``:
+
+.. code-block:: python
+
+   lmax_signal = spectra.fisher_instance.lmax_signal
+   theory = {"TT": cl_tt[: lmax_signal + 1], ...}   # indexed from ell = 0
+   mu = spectra.convolve_theory_for_inference(theory)
+
+With a theory that stops at ``lmax`` the outside signal is not included, and the
+fit sees it as an excess in the last bins. The matrix itself, with columns
+``ℓ = 0..lmax_signal`` for each spectrum, is
+``Fisher.get_bandpower_window_function(signal_band=True)``.
+
+The mean of the estimates is
+
+.. math::
+
+   \langle \hat C_b \rangle = \sum_{\ell=\ell_{\min}^{\rm signal}}^{\ell_{\max}^{\rm signal}}
+   W_{b\ell} C_\ell , \qquad
+   W_{b\ell} = \sum_{b'} (F^{-1})_{bb'} \, \tfrac12
+   \mathrm{tr}\left[ P_{b'} C^{-1} P_\ell C^{-1} \right] ,
+
+with :math:`C` the covariance of the run. It holds for any fiducial, because the
+estimates and :math:`W` use the same :math:`C`. The theory above ``lmax`` must be
+right, since it now enters the fit.
+
 Configuration Files
 -------------------
 
