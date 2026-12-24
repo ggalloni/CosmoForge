@@ -423,3 +423,66 @@ def test_smoothing_stays_a_valid_covariance(name, delta_ell):
         run.set_fiducial(output_smoothing(run))
     if name != "TT":
         assert not run.fiducial_spectra["EB" if name == "TQU" else "E1B1"].any()
+
+
+# ------------------------------------------------------------- F at a theory
+
+
+@pytest.mark.parametrize("name,delta_ell", [("T", 1), ("TQU", 1), ("TQU", 3)])
+def test_fisher_at_another_theory(name, delta_ell):
+    new = _theory(name, tilt=0.3, scale=1.3, cross=0.4)
+    fisher = _run(name, _theory(name), delta_ell=delta_ell).fisher_instance
+    here = fisher.get_fisher_matrix_at(fisher.fiducial_spectra)
+    np.testing.assert_allclose(here, fisher.fisher, atol=1e-9 * fisher.fisher.max())
+
+    predicted = np.diag(fisher.get_fisher_matrix_at(new))
+    old = np.diag(fisher.fisher)
+    fisher.set_fiducial(new)
+    exact = np.diag(fisher.fisher)
+    assert np.abs(old / exact - 1).max() > 0.3
+    np.testing.assert_allclose(predicted, exact, rtol=0.1)
+
+
+def test_fisher_at_is_exact_without_noise(monkeypatch):
+    """The cut sky enters the rescaling only through the noise."""
+    monkeypatch.setitem(globals(), "NOISE", 1e-7)
+    new = _theory("TQU", tilt=0.3, scale=2.0, cross=0.1)
+    fisher = _run("TQU", _theory("TQU"), lmax_signal=LMAX).fisher_instance
+    predicted = fisher.get_fisher_matrix_at(new)
+    fisher.set_fiducial(new)
+    sigma = np.sqrt(np.diag(fisher.fisher))
+    np.testing.assert_allclose(
+        predicted / np.outer(sigma, sigma),
+        fisher.fisher / np.outer(sigma, sigma),
+        atol=1e-3,
+    )
+
+
+def test_fit_with_fisher_at_the_theory_is_unbiased():
+    """F at the iterated fiducial biases a fit low; F at the fitted theory does not."""
+    truth, maps, rng = _theory("TQU"), _exact_maps("TQU"), np.random.default_rng(1)
+    white = rng.standard_normal((maps.shape[1], 12)) / np.sqrt(maps.shape[1])
+    fits = []
+    for sky in (maps @ white).T:
+        run = _run("TQU", _theory("TQU", 0.7, 2.0), maps=sky[:, None])
+        run.iterate_fiducial(max_iter=30)
+        fisher, manager = run.fisher_instance, run.collection.spectra_manager
+        t = np.concatenate(
+            [truth[manager.label_for_key(k)][2 : LMAX + 1] for k in fisher.spectra_list]
+        )
+        q = run.get_power_spectra().ravel()
+        naive = (t @ fisher.fisher @ q) / (t @ fisher.fisher @ t)
+        amplitude = 1.0
+        for _ in range(8):
+            F = fisher.get_fisher_matrix_at({k: amplitude * v for k, v in truth.items()})
+            amplitude = (t @ F @ q) / (t @ F @ t)
+        fits.append((naive, amplitude))
+    naive, amplitude = np.mean(fits, axis=0)
+    assert naive < 0.8
+    assert abs(amplitude - 1) < 0.1  # 3 standard errors
+
+
+def test_fisher_at_refuses_do_cross():
+    run = _run("T", _theory("T"), "traditional", do_cross=True)
+    with pytest.raises(NotImplementedError, match="one noise covariance"):
+        run.fisher_instance.get_fisher_matrix_at(run.fiducial_spectra)

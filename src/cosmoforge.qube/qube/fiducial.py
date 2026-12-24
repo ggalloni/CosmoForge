@@ -10,6 +10,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.optimize import minimize
 
+from cosmocore.basics import matrix_function_symm
+
 #: Prior width on ln(C / C_start) for each smooth function: a direction the
 #: data do not constrain stays at the starting spectrum.
 PRIOR_WIDTH = 2.0
@@ -140,8 +142,7 @@ class SmoothScaling:
         x = 2 * (x - x[0]) / max(x[-1] - x[0], 1e-12) - 1
         phi = np.polynomial.legendre.legvander(x, self.n_functions - 1)
 
-        e, U = np.linalg.eigh(M)
-        R = (U * np.sqrt(np.maximum(e, 0.0))[:, None, :]) @ np.swapaxes(U, -1, -2)
+        R = matrix_function_symm(M, lambda e: np.sqrt(np.maximum(e, 0.0)))
         used = values.any(axis=0)
         generators = layout.matrices(np.eye(len(used)))[used]
         J = np.stack(
@@ -163,8 +164,7 @@ class SmoothScaling:
         shrink = max(1.0, np.abs(np.linalg.eigvalsh(D)).max() / MAX_LOG_STEP)
         # Folding E_i B_j with B_i E_j can leave the covariances: go less far.
         for _ in range(30):
-            e, U = np.linalg.eigh(D / shrink)
-            new = R @ ((U * np.exp(e)[:, None, :]) @ np.swapaxes(U, -1, -2)) @ R
+            new = R @ matrix_function_symm(D / shrink, np.exp) @ R
             new = layout.spectra(new) * used
             lowest = _min_correlation_eigenvalue(layout.matrices(new))
             if (lowest > -1e-9).all():  # 0: one sky, two maps
@@ -258,3 +258,35 @@ def output_smoothing(spectra) -> dict[str, np.ndarray]:
     # A straight line between two covariances is made of covariances.
     new = [np.interp(ells, center, column) for column in layout.spectra(M).T]
     return layout.pack(np.transpose(new) / to_dl[:, None], cls)
+
+
+def fisher_at(fisher, cls: dict) -> np.ndarray:
+    """See :meth:`qube.Fisher.get_fisher_matrix_at`."""
+    layout = SlotLayout(fisher)
+    F, n_spec = fisher.fisher, len(layout.entries)
+
+    def per_bin(vector):
+        return layout.matrices(vector.reshape(n_spec, -1).T)
+
+    # F^-1 E[y] is signal plus noise in the bandpowers, at the fiducial.
+    total = np.linalg.solve(F, fisher.expected_y)
+    shift = layout.binned_vector(cls) - layout.binned_vector(fisher.fiducial_spectra)
+    T_fid, T_new = per_bin(total), per_bin(total + shift)
+    bad = np.linalg.eigvalsh(np.stack([T_fid, T_new])).min(axis=(0, 2)) <= 0
+    if bad.any():
+        raise ValueError(
+            "Signal plus noise is not positive in bins "
+            f"{np.flatnonzero(bad).tolist()[:5]}: the data hardly "
+            "constrain them, or the spectra are too low there. F "
+            "cannot be rescaled; use set_fiducial(cls) instead."
+        )
+
+    # G^T T_fid^-1 G = T_new^-1, so F_new[E, E'] = F_fid[G E G^T, G E' G^T].
+    G = matrix_function_symm(T_fid, np.sqrt)
+    G = G @ matrix_function_symm(T_new, lambda e: 1 / np.sqrt(e))
+    E = layout.matrices(np.eye(n_spec))[:, None]
+    image = layout.spectra(G @ E @ np.swapaxes(G, -1, -2))  # (spectrum, bin, spectrum)
+    B = np.block(
+        [[np.diag(image[s, :, t]) for s in range(n_spec)] for t in range(n_spec)]
+    )
+    return B.T @ F @ B

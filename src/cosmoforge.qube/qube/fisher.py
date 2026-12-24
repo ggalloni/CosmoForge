@@ -53,7 +53,7 @@ from cosmocore import (
     write_out_matrix,
 )
 from cosmocore._mpi import MPI
-from qube.fiducial import SlotLayout
+from qube.fiducial import SlotLayout, fisher_at
 
 _WEIGHT_ZERO_THRESHOLD = 1e-30  # Skip derivative terms with negligible weight
 
@@ -921,6 +921,44 @@ class Fisher(Core, MPISharedMemoryMixin):
             new[target][window] = values[window]
         SlotLayout(self).check_covariance(new)
         return new
+
+    def get_fisher_matrix_at(self, cls: dict[str, np.ndarray]) -> np.ndarray | None:
+        """F for the spectra of a theory you are fitting, without a new run.
+
+        F sets the weight of each multipole in a fit. After iterating, the fiducial
+        follows the fluctuations of the data: multipoles that fluctuated low weigh
+        too much and the fit comes out low (Bond, Jaffe & Knox 1998, sec. VI). F at
+        a smooth theory does not have this problem. Take F at a first theory, fit,
+        take F at the best fit, and repeat until stable. Keep F fixed during each
+        fit: varying it inside a plain chi-square biases the fit high.
+
+        Mask and noise do not change, so this F is rescaled by the ratio of old and
+        new total power, ``F'_bb' = F_bb' (T_b / T'_b) (T_b' / T'_b')`` with
+        ``T = C + N``; for several fields the ratios are matrices. This is
+        approximate on a cut sky and misses the effect of E-to-B leakage.
+        :meth:`set_fiducial` is exact and slower. See the tutorial *Iterating the
+        Fiducial Spectra* for an example and the derivation.
+
+        Parameters
+        ----------
+        cls : dict of numpy.ndarray
+            Spectra of the theory, for example from CAMB; same format as in
+            :meth:`set_fiducial`.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Same layout as :meth:`get_fisher_matrix`. ``None`` on worker ranks.
+        """
+        self._require_run()
+        if self.params.do_cross:
+            raise NotImplementedError(
+                "get_fisher_matrix_at needs one noise covariance; with do_cross=True "
+                "call set_fiducial(cls) and get_fisher_matrix() instead"
+            )
+        if self.rank != 0:
+            return None
+        return fisher_at(self, self._merge_fiducial(cls))
 
     # =========================================================================
     # Result Retrieval

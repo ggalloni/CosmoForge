@@ -41,6 +41,11 @@ With only 7 multipoles (TQU, `nside` 4) four functions also follow the data: −
    rule, is ready to use but not the default, because of the table above. The paper
    does not say how to keep a covariance: autos are held above 2% of their error,
    and all cross-spectra at a multipole are reduced together where needed.
+5. `Fisher.get_fisher_matrix_at(cls)` gives F at a fitted theory without a new run,
+   by scaling F as on the full sky, `F ∝ (C_b + N_b)⁻²` and its matrix form
+   (Hamimeche & Lewis 2008), with `C_b + N_b = F⁻¹ ½tr(P_b C⁻¹)`. In the test above
+   it removes the bias of the fit (EE 0.000 ± 0.001, BB 0.003 ± 0.001, 16 skies), as
+   the exact `set_fiducial(theory)` does.
 
 ## Consequences
 
@@ -52,5 +57,8 @@ With only 7 multipoles (TQU, `nside` 4) four functions also follow the data: −
 - `set_fiducial` refuses spectra that are not a covariance, before changing
   anything. The harmonic path would otherwise return meaningless errors.
 - Signal outside `[lmin, lmax]` stays as in the first run on every path.
-- A fit should take F at the fitted theory, with `set_fiducial(theory)`.
+- A fit should take F at the fitted theory. Where noise dominates and the amplitude
+  itself is poorly known (BB at 50 µK·arcmin), that is unstable with
+  `get_fisher_matrix_at`: use a fixed fiducial there.
 - `do_cross=True` has no score, so only `set_fiducial` and custom rules work there.
+  `get_fisher_matrix_at` refuses it too.

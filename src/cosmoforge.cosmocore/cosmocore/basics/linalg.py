@@ -256,6 +256,17 @@ def eigvalsh(A):
     return np.linalg.eigvalsh(A)
 
 
+def matrix_function_symm(M, func):
+    """
+    Apply a scalar function to the eigenvalues of symmetric matrices.
+
+    ``U func(e) Uᵀ`` for ``M = U e Uᵀ``, over any leading axes of ``M``.
+    ``func`` receives the array of eigenvalues, e.g. ``np.exp`` or ``np.sqrt``.
+    """
+    e, U = np.linalg.eigh(M)
+    return (U * func(e)[..., None, :]) @ np.swapaxes(U, -1, -2)
+
+
 def svd(A, full_matrices=False):
     """
     Singular value decomposition with ``full_matrices=False`` by default.
