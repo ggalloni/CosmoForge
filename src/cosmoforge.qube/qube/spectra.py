@@ -2002,6 +2002,11 @@ class Spectra(Core, MPISharedMemoryMixin):
 
             Must be **unbeamed** — beam² is already absorbed into the window.
 
+            Signal outside ``[lmin, lmax]`` leaks into the bandpowers on a cut
+            sky. It is included when every array is indexed from ℓ=0 and
+            reaches ``lmax_signal``. A shorter theory leaves it out: entries
+            above ``lmax`` are ignored, and the last bins are biased low.
+
         Returns
         -------
         cl_binned : np.ndarray of shape (nspectra·n_bins,), or None
@@ -2013,7 +2018,8 @@ class Spectra(Core, MPISharedMemoryMixin):
         -----
         This delegates to :meth:`Fisher.get_bandpower_window_function`
         on the underlying Fisher instance. The first call triggers a
-        per-ℓ Fisher computation (cached for subsequent calls).
+        per-ℓ Fisher computation (cached for subsequent calls). Under MPI,
+        call it on every rank; rank 0's ``cl_theory`` is used.
 
         See :meth:`Fisher.get_bandpower_window_function` for details on
         the buffer approach and the multi-spectrum window.
@@ -2023,7 +2029,7 @@ class Spectra(Core, MPISharedMemoryMixin):
         >>> spectra = Spectra("config.yaml", fisher=fisher, basis="harmonic")
         >>> spectra.set_binning(bins)
         >>> spectra.run()
-        >>> cl_th = compute_camb_cl(theta)        # ell=0..lmax, physical C_ℓ
+        >>> cl_th = compute_camb_cl(theta)        # ell=0..lmax_signal, physical C_ℓ
         >>> # In Dl mode convert to D_ℓ first: cl_th *= ell*(ell+1)/(2*np.pi)
         >>> mu_b = spectra.convolve_theory_for_inference(cl_th)
         >>> data = spectra.get_power_spectra(mode="deconvolved").mean(0)
@@ -2036,9 +2042,14 @@ class Spectra(Core, MPISharedMemoryMixin):
         get_power_spectra : Get the data bandpower (deconvolved mode).
         get_covariance : Get the covariance matrix (= F_b⁻¹).
         """
-        if self.rank != 0:
-            return None
+        cl, signal_band = self._on_root(lambda: self._theory_vector(cl_theory))
+        W = self.fisher_instance.get_bandpower_window_function(signal_band=signal_band)
+        # In Dl mode the window W already maps per-ℓ theory to D_b (its
+        # derivatives carry the shape weight; ADR-0019), so no post-hoc scalar.
+        return None if W is None else W @ cl
 
+    def _theory_vector(self, cl_theory) -> tuple[np.ndarray, bool]:
+        """Theory on the window's columns, and whether it spans the signal band."""
         if not hasattr(self, "fisher_instance") or self.fisher_instance is None:
             raise ValueError(
                 "convolve_theory_for_inference requires an attached Fisher "
@@ -2054,6 +2065,17 @@ class Spectra(Core, MPISharedMemoryMixin):
         lmax = self.params.lmax
         n_ell = lmax - lmin + 1
         nspectra = len(self._resolve_spectra_list())
+
+        L, floor = self.fisher_instance.lmax_signal, min(self.params.lmin_signal)
+        outside = floor < lmin or lmax < L
+
+        def _spans_band(arrays) -> bool:
+            return outside and all(np.ndim(a) == 1 and len(a) > L for a in arrays)
+
+        def _band(arr) -> np.ndarray:
+            arr = np.array(arr[: L + 1], dtype=np.float64)
+            arr[:floor] = 0.0  # often NaN in D_ℓ
+            return arr
 
         def _to_perell(arr: np.ndarray, what: str) -> np.ndarray:
             """Trim one per-ℓ array to ℓ=lmin..lmax (accepts n_ell or lmax+1)."""
@@ -2081,6 +2103,8 @@ class Spectra(Core, MPISharedMemoryMixin):
                     f"cl_theory dict missing entries for: {missing}. "
                     f"Expected keys: {labels}"
                 )
+            if _spans_band([cl_theory[lab] for lab in labels]):
+                return np.concatenate([_band(cl_theory[lab]) for lab in labels]), True
             cl_vec = np.concatenate(
                 [
                     _to_perell(np.asarray(cl_theory[lab], dtype=np.float64), lab)
@@ -2100,16 +2124,12 @@ class Spectra(Core, MPISharedMemoryMixin):
                         f"dict."
                     )
                 cl_vec = cl
+            elif _spans_band([cl]):
+                return _band(cl), True
             else:
                 cl_vec = _to_perell(cl, "cl_theory")
 
-        W = self.fisher_instance.get_bandpower_window_function()
-        if W is None:
-            return None
-
-        # In Dl mode the window W already maps per-ℓ theory to D_b (its
-        # derivatives carry the shape weight; ADR-0019), so no post-hoc scalar.
-        return W @ cl_vec
+        return cl_vec, False
 
     def get_covariance(self, mode: str = "deconvolved") -> np.ndarray | None:
         """
