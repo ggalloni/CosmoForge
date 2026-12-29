@@ -53,6 +53,8 @@ from cosmocore import (
     write_out_matrix,
 )
 from cosmocore._mpi import MPI
+from cosmocore.basics import restrict_data
+from cosmocore.basis import harmonic_operator
 from qube.fiducial import SlotLayout, fisher_at
 
 _WEIGHT_ZERO_THRESHOLD = 1e-30  # Skip derivative terms with negligible weight
@@ -635,6 +637,7 @@ class Fisher(Core, MPISharedMemoryMixin):
 
         A computation basis can be enabled via the compression parameter.
         """
+        self._bandpower_window = self._outer_window = None
         # Setup phase (rank 0 only). BLAS runs at whatever thread count the
         # launcher set: OpenBLAS sizes its thread pool at library-init time and
         # raising the limit past that (threadpoolctl) segfaults when it
@@ -873,7 +876,7 @@ class Fisher(Core, MPISharedMemoryMixin):
         self.collection.beam_manager.apply_smoothing(
             self.collection.spectra_manager, lmax=self.lmax_signal
         )
-        self._bandpower_window = None
+        self._bandpower_window = self._outer_window = None
 
         bm = getattr(self, "basis_manager", None)
         if bm is not None:
@@ -1350,6 +1353,8 @@ class Fisher(Core, MPISharedMemoryMixin):
     def get_bandpower_window_function(
         self,
         per_ell_fisher: np.ndarray | None = None,
+        *,
+        signal_band: bool = False,
     ) -> np.ndarray | None:
         """
         Compute the bandpower window function for binned QML inference.
@@ -1381,12 +1386,19 @@ class Fisher(Core, MPISharedMemoryMixin):
             demand by re-running the Fisher pipeline with delta_ell=1
             using the current configuration. The result is cached for
             subsequent calls.
+        signal_band : bool, optional
+            Also return the columns of the multipoles outside the inference
+            window, up to ``lmax_signal`` and down to ``lmin_signal``
+            (ADR-0009). On a cut sky their signal leaks into the bandpowers.
+            Default False: columns for ``lmin..lmax`` only.
 
         Returns
         -------
         W : np.ndarray, or None
             Bandpower window matrix of shape
-            ``(nspectra·n_bins, nspectra·n_ell)``. For ``nspectra == 1``
+            ``(nspectra·n_bins, nspectra·n_ell)``, with columns
+            ``ℓ = lmin..lmax``, or ``ℓ = 0..lmax_signal`` with
+            ``signal_band=True`` (zero below ``lmin_signal``). For ``nspectra == 1``
             this is ``(n_bins, n_ell)``. Rows and columns are block-ordered
             spectrum-major (all bins/ℓ of spectrum 0, then spectrum 1, ...),
             matching ``Fisher.get_bandpower_slices``. Returns None on worker
@@ -1407,12 +1419,13 @@ class Fisher(Core, MPISharedMemoryMixin):
         C_ℓ in ``Dl`` mode, since in Dl mode the window is built from the
         shape-weighted derivative and maps per-ℓ D_ℓ to the D_b estimate.
 
-        For best statistical accuracy near lmax, use the buffer approach:
-        estimate to ``lmax_buffer = lmax_science + margin`` (a few bin
-        widths or ~1/fsky multipoles), then drop the buffer rows from
-        ``W``, ``d`` and ``F_b`` before forming the likelihood. This
-        absorbs mode coupling from ℓ > lmax_science into discarded
-        buffer bins.
+        Signal outside ``[lmin, lmax]`` biases the last bins (and the first,
+        if ``lmin > lmin_signal``). ``signal_band=True`` puts it in the theory
+        side of the fit, with the weights of this run, so a wrong fiducial
+        does not bias it. The theory must then be right up to ``lmax_signal``.
+        The alternative is a buffer: estimate a few bin widths or ~1/fsky
+        multipoles beyond ``lmax_science`` and drop those rows from ``W``,
+        ``d`` and ``F_b``, at the price of larger errors.
 
         **Multi-spectrum.** For ``nspectra > 1`` the window is
         block-diagonal in the sum-over-ℓ operator but the per-ℓ Fisher
@@ -1455,7 +1468,7 @@ class Fisher(Core, MPISharedMemoryMixin):
         provided = bool(self.comm.bcast(per_ell_fisher is not None, root=0))
         has_cached = bool(self.comm.bcast(cached is not None, root=0)) and not provided
         if has_cached:
-            return cached if self.rank == 0 else None
+            return self._window_columns(cached, signal_band)
 
         if not provided:
             per_ell_fisher = self._compute_per_ell_fisher()
@@ -1480,7 +1493,86 @@ class Fisher(Core, MPISharedMemoryMixin):
         # W = F_b^{-1} @ Q @ F_perell
         W = cholesky_solve(cholesky_factor(self.fisher), Q @ per_ell_fisher)
         self._bandpower_window = W
-        return W
+        return self._window_columns(W, signal_band)
+
+    def _window_columns(self, W, signal_band: bool) -> np.ndarray | None:
+        """``W``, with the columns outside the inference window if asked."""
+        if self.rank != 0 or not signal_band:
+            return W if self.rank == 0 else None
+        if getattr(self, "_outer_window", None) is None:
+            self._outer_window = cholesky_solve(
+                cholesky_factor(self.fisher), self._outer_response()
+            )
+        n_params, nspectra = len(W), len(self.spectra_list)
+        wide = self._outer_window.reshape(n_params, nspectra, -1).copy()
+        window = slice(self.params.lmin, self.params.lmax + 1)
+        wide[:, :, window] = W.reshape(n_params, nspectra, -1)
+        return wide.reshape(n_params, -1)
+
+    def _outer_response(self) -> np.ndarray:
+        """``½ tr(P_b C⁻¹ P_ℓ C⁻¹)`` for the ℓ outside the inference window.
+
+        ``P_ℓ`` is a sum over modes, so this is the quadratic estimator applied
+        to each harmonic mode as if it were a map. Shape ``(n_params,
+        nspectra·(lmax_signal + 1))``, zero inside the window. Rank 0 only.
+        """
+        params, L = self.params, self.lmax_signal
+        layout, manager = SlotLayout(self), self.collection.spectra_manager
+        floors = np.maximum(params.lmin_signal, [f.spin for f in self.collection.fields])
+        ells = [*range(min(floors), params.lmin), *range(params.lmax + 1, L + 1)]
+        response = np.zeros((self.n_params, len(self.spectra_list), L + 1))
+        if not ells:
+            return response.reshape(self.n_params, -1)
+
+        # One map per slot and mode; the modes of a multipole are contiguous.
+        # shortcut: holds n_pix x (modes outside the window) in memory, split
+        # into batches of multipoles if that ever exceeds the basis itself.
+        _, theta, phi = self._signal_source()
+        starts = np.cumsum([0] + [2 * ell + 1 for ell in ells])
+        n_components = [2 if f.spin else 1 for f in self.collection.fields]
+        rows = np.cumsum([0] + [n * len(t) for n, t in zip(n_components, theta)])
+        maps = np.zeros((rows[-1], layout.n_slots, starts[-1]))
+        slot = 0
+        for i, field in enumerate(self.collection.fields):
+            for ell, start, stop in zip(ells, starts, starts[1:]):
+                if ell < floors[i]:
+                    continue
+                V = harmonic_operator(
+                    theta[i], phi[i], spin=field.spin, lmin=ell, lmax=ell
+                )
+                # The operator's E and B are minus healpy's, which the spectra use.
+                V = -V if field.spin else V
+                for c, modes in enumerate(np.split(V, n_components[i])):
+                    maps[rows[i] : rows[i + 1], slot + c, start:stop] = modes.T
+            slot += n_components[i]
+        maps = maps.reshape(rows[-1], -1)
+        side = self._signal_side
+        if side is not None:
+            maps = restrict_data(maps, side.W, side.scaling)
+        z1 = self._weight(maps, MapSet.ONE)
+        z2 = self._weight(maps, MapSet.TWO) if params.do_cross else z1
+        z1, z2 = (z.reshape(len(z), layout.n_slots, -1) for z in (z1, z2))
+
+        smoothing = manager.compute_smoothing_factors(self.collection.beam_manager, L)
+        shape_w = Bins.fromdeltal(1, L, 1).shape_weights(
+            getattr(params, "output_convention", "Cl")
+        )
+        for p in range(self.n_params):
+            s, b = divmod(p, self.bins.nbins)
+            if self._cached_sparse_coo_data is not None:
+                r, c, v = self._cached_sparse_coo_data[s, b]
+                left, right = z2[r], v[:, None, None] * z1[c]
+            else:
+                left = z2
+                P_b = self.get_derivative(layout.labels[s], b)
+                right = np.tensordot(P_b, z1, axes=1)
+            for t, entry in enumerate(layout.entries):
+                pairs = {pair for i, j in entry for pair in ((i, j), (j, i))}
+                per_mode = sum((left[:, i] * right[:, j]).sum(axis=0) for i, j in pairs)
+                response[p, t, ells] = 0.5 * np.add.reduceat(per_mode, starts[:-1])
+        for t, label in enumerate(layout.labels):
+            response[:, t] *= shape_w * smoothing[label][: L + 1]
+        return response.reshape(self.n_params, -1)
 
     def get_effective_ells(self) -> np.ndarray | None:
         """Effective multipole per bin: the inverse-variance-weighted window

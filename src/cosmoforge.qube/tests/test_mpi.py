@@ -290,3 +290,16 @@ def test_iterate_fiducial_under_mpi(comm, config_resolver, basis):
     qml.iterate_fiducial(lambda spectra: spectra.fiducial_spectra)
     with pytest.raises(KeyError, match="XX"):
         qml.set_fiducial({"XX": np.ones(20)} if root else None)
+
+
+@pytest.mark.parametrize("basis", [False, {"method": "harmonic"}, {"method": "pixel"}])
+def test_convolve_theory_under_mpi(comm, config_resolver, basis):
+    """Rank 0 gets the bandpowers and the workers return, for both theory lengths."""
+    config_file = config_resolver("tests/data/nside4/T/config.yaml")
+    qml = Spectra(config_file, basis=basis)
+    qml.run()
+    os.unlink(config_file)
+    for lmax in (qml.params.lmax, qml.fisher_instance.lmax_signal):
+        theory = 1 / np.arange(1.0, lmax + 2) ** 2 if comm.Get_rank() == 0 else None
+        mu = qml.convolve_theory_for_inference(theory)
+        assert (mu is not None) == (comm.Get_rank() == 0)

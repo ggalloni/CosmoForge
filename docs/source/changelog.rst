@@ -39,9 +39,17 @@ Unreleased
 * With ``smoothing_type: file`` or an injected ``beam=``, ``apply_pixwin: true``
   warns and is ignored: that beam is used as given and must carry the pixel
   window itself.
+* ``Spectra.convolve_theory_for_inference`` now uses a theory that reaches
+  ``lmax_signal`` in full (issue #123). It ignored everything above ``lmax`` (and
+  below ``lmin``) before, although on a cut sky that signal raises the bandpowers near
+  the edges. Predictions from such a theory change, mostly in the last bins; one that
+  stops before ``lmax_signal`` gives the same result as before. Cut the arrays at
+  ``lmax`` to get the old numbers.
 
 **Added:**
 
+* ``Fisher.get_bandpower_window_function(signal_band=True)`` returns the window with the
+  columns outside ``[lmin, lmax]`` too, for ``ℓ = 0..lmax_signal`` (ADR-0009).
 * ``Spectra.iterate_fiducial()`` brings the fiducial spectra to the data without a
   model of the fields (ADR-0024). ``update=`` replaces the rule by your own, or by
   ``qube.output_smoothing``, which feeds back the smoothed estimates as ECLIPSE does.
@@ -138,6 +146,9 @@ Unreleased
 
 **Fixed:**
 
+* ``Spectra.convolve_theory_for_inference`` no longer hangs on more than one MPI rank.
+* ``Fisher.get_bandpower_window_function`` no longer returns the window of the previous
+  bins after ``set_binning()`` and a second ``run()``.
 * ``spins: [2, 0]`` (polarisation declared before temperature) now gives the
   same results as ``[0, 2]``. The pixel-space signal covariance left out its
   temperature-polarisation block, its derivatives were filled from the wrong

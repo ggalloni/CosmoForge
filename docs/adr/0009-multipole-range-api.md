@@ -106,7 +106,7 @@ in-window mode coupling and out-of-window leakage.
 
 For unbiased comparison against a theory model, convolve the model
 through the bandpower window function returned by
-``Fisher.get_bandpower_window_function()``:
+``Fisher.get_bandpower_window_function(signal_band=True)``:
 
 ```
 <Ĉ_b>  =  Σ_ℓ  W_{b,ℓ}  C_ℓ_truth
@@ -115,6 +115,31 @@ through the bandpower window function returned by
 The W matrix has support both *inside* the inference window
 (in-window mode coupling) and *outside* it (the ``S_fixed`` leakage),
 and reduces to the identity in the full-sky limit.
+
+### Columns outside the inference window
+
+*Amended for issue #123.* The code first returned only the columns
+``ℓ = lmin..lmax``, so a fit left the out-of-window signal out and the
+bandpowers next to the edges looked too high. The missing columns are
+
+```
+W_{b,ℓ'} = Σ_b' (F⁻¹)_{bb'} · ½ Tr[P_b' C⁻¹ P_ℓ' C⁻¹],   ℓ' outside [lmin, lmax]
+```
+
+``P_ℓ'`` is a sum over the harmonic modes of ``ℓ'``. The trace is then the
+quadratic estimator applied to each of those modes as if it were a map, which
+every path already does for data maps. No second Fisher run and no new
+inversion are needed.
+
+- ``signal_band=True`` returns the columns ``ℓ = 0..lmax_signal`` (zero below
+  ``lmin_signal``). The default returns ``lmin..lmax``, as before.
+- ``Spectra.convolve_theory_for_inference`` uses them whenever the theory
+  reaches ``lmax_signal``. A shorter theory leaves the outside signal out.
+- The columns depend on the fiducial only through the weights, which are the
+  weights of the estimate itself. ``<Ĉ_b> = Σ_ℓ W_{b,ℓ} C_ℓ_truth`` therefore
+  holds for any fiducial, right or wrong. The theory above ``lmax`` has to be
+  right.
+- The output spectra do not change.
 
 ### Why not subtract the residual at the estimator level?
 
@@ -131,6 +156,9 @@ this:
   (``test_compressed_spectra_T``,
   ``test_pixel_no_compression_matches_harmonic``) fail because the
   paths disagree.
+- It is only right when the fiducial outside the window is right. A
+  fiducial that is too high there makes the bias worse, while the window
+  columns above stay exact.
 - The bandpower window function machinery already exists for theory
   comparison, so the practical benefit is small.
 

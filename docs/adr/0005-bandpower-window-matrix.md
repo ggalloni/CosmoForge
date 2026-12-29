@@ -61,6 +61,10 @@ API:
   that applies `W` to a per-ℓ theory vector and returns expected
   bandpowers.
 
+The signal outside `[lmin, lmax]` enters `d` too. A theory that reaches
+`lmax_signal` is convolved with the window columns of those multipoles as
+well (ADR-0009).
+
 When a high-ℓ buffer is used to absorb mode-coupling leakage from
 `ℓ > lmax_science`, the buffer bins must be dropped *consistently*
 from `d_b`, `W`, and `F_b` before forming the likelihood. Dropping
